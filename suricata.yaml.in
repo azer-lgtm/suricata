@@ -1455,6 +1455,8 @@ unix-command:
   #filename: custom.socket
   # Windows alternative: filename: '\\.\pipe\suricata-custom'
   #windows-allowed-service: SuricataController
+  #windows-allowed-commands:
+  #  - version
   #windows-debug-access: no
 
 # Magic file. The extension .mgc is added to the value here.

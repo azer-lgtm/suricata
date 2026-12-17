@@ -2254,6 +2254,16 @@ fi
     AS_IF([test "x$enable_rust_strict" = "xyes"], [
         RUST_FEATURES="strict"
     ])
+    AC_ARG_ENABLE([windows-command-debug],
+        AS_HELP_STRING([--enable-windows-command-debug],
+            [Build the Windows command pipe debug policy and client override (default no)]),
+        [enable_windows_command_debug=$enableval], [enable_windows_command_debug=no])
+    AS_IF([test "x$enable_windows_command_debug" = "xyes"], [
+        AC_CHECK_DECL([OS_WIN32], [],
+            [AC_MSG_ERROR([Windows command debug access requires a Windows build])])
+        AC_DEFINE([HAVE_WINDOWS_COMMAND_DEBUG], [1], [Build debug access to the Windows command pipe])
+        RUST_FEATURES="$RUST_FEATURES suricatasc/windows-command-debug"
+    ])
     AC_SUBST(RUST_FEATURES)
 
 # nDPI support (no library checks for this stub)
