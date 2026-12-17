@@ -10,6 +10,9 @@ readme = "README.md"
 [[bin]]
 name = "suricatasc"
 
+[features]
+windows-command-debug = []
+
 [dependencies]
 clap.workspace = true
 

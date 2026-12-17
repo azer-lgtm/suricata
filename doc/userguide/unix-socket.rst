@@ -28,10 +28,38 @@ YAML to preserve backslashes. ::
     enabled: yes
     filename: '\\.\pipe\suricata-custom'
 
-Run ``suricatasc.exe -c version`` from an elevated shell to query the
-default pipe. Pass a custom pipe name as the optional positional endpoint
-argument. Windows permits LocalSystem and elevated local Administrators to
-connect. The pipe accepts local connections using protocol version 0.2.
+Set ``unix-command.windows-allowed-service`` to the Service Control Manager
+name of the service that runs ``suricatasc.exe``. Run that service under its
+own non-administrative virtual account, ``NT SERVICE\<service-name>``.
+Set the caller's account with
+``sc.exe config <service-name> obj= "NT SERVICE\<service-name>"``. Enable
+the service SID on both the Suricata service and the caller with
+``sc.exe sidtype <service-name> unrestricted`` before starting them.
+
+List the operations the caller needs under ``windows-allowed-commands``.
+Suricata rejects requests outside this list, and ``command-list`` remains
+available for discovery. For example, a caller that only needs the version
+can use the following configuration. ::
+
+  unix-command:
+    enabled: yes
+    windows-allowed-service: SuricataController
+    windows-allowed-commands:
+      - version
+
+The Windows client verifies that the pipe belongs to the running Suricata
+service in the Service Control Manager before sending its handshake.
+Use ``--windows-service`` if that service has a name other than ``Suricata``.
+Run ``suricatasc.exe -c version`` to query the default pipe. Pass a custom
+pipe name as the optional positional endpoint argument. The pipe accepts
+local connections using protocol 0.2.
+
+For foreground troubleshooting, build with ``--enable-windows-command-debug``.
+Set ``unix-command.windows-debug-access`` to ``yes`` and omit both
+service-only settings. Use the debug client's ``--windows-debug-access`` option
+to connect to a foreground server. This mode grants access to LocalSystem
+and elevated local Administrators. Standard builds exclude the debug mode
+and the client override.
 Use ``suricatasc -c command-list`` to see which commands the running build
 supports.
 

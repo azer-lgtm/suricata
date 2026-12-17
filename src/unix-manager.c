@@ -49,6 +49,7 @@
 #ifdef HAVE_COMMAND_TRANSPORT
 #ifdef OS_WIN32
 #include <sddl.h>
+#include "win32-service.h"
 #else
 #include <sys/un.h>
 #include <sys/stat.h>
@@ -122,6 +123,8 @@ typedef struct UnixCommand_ {
     time_t start_timestamp;
 #ifdef OS_WIN32
     UnixClient *pipes[COMMAND_PIPE_INSTANCES];
+    const SCConfNode *allowed_commands;
+    DWORD caller_sid[SECURITY_MAX_SID_SIZE / sizeof(DWORD)];
 #else
     int socket;
     struct sockaddr_un client_addr;
@@ -447,6 +450,21 @@ static int UnixCommandBackgroundTasks(UnixCommand* this)
     return ret;
 }
 
+static bool UnixCommandAllowed(const UnixCommand *command, const char *name)
+{
+#ifdef OS_WIN32
+    if (command->allowed_commands != NULL && strcmp(name, "command-list") != 0) {
+        const SCConfNode *entry;
+        TAILQ_FOREACH (entry, &command->allowed_commands->head, next) {
+            if (strcmp(entry->val, name) == 0)
+                return true;
+        }
+        return false;
+    }
+#endif
+    return true;
+}
+
 /**
  * \brief Command dispatcher
  *
@@ -485,7 +503,7 @@ static bool UnixCommandExecute(UnixCommand *this, const char *command, UnixClien
     value = json_string_value(cmd);
 
     TAILQ_FOREACH(lcmd, &this->commands, next) {
-        if (!strcmp(value, lcmd->name)) {
+        if (!strcmp(value, lcmd->name) && UnixCommandAllowed(this, value)) {
             int fret = TM_ECODE_OK;
             found = 1;
             if (lcmd->flags & UNIX_CMD_TAKE_ARGS) {
@@ -713,6 +731,38 @@ static bool PipeWrite(UnixClient *client)
                     remaining, NULL, &client->io));
 }
 
+static bool PipeAuthorizeClient(const UnixCommand *command, UnixClient *client)
+{
+    if (command->allowed_commands == NULL)
+        return true;
+
+    /* Identification-level impersonation lets us inspect the token attached
+     * to the last pipe read. Run command handlers only after reverting. */
+    if (!ImpersonateNamedPipeClient(client->pipe))
+        return false;
+
+    HANDLE token;
+    bool allowed = false;
+    if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token)) {
+        union {
+            TOKEN_USER alignment;
+            BYTE bytes[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+        } user;
+        DWORD length;
+        DWORD admin_sid[SECURITY_MAX_SID_SIZE / sizeof(DWORD)];
+        DWORD admin_size = sizeof(admin_sid);
+        BOOL administrator = TRUE;
+        allowed = GetTokenInformation(token, TokenUser, user.bytes, sizeof(user.bytes), &length) &&
+                EqualSid(((TOKEN_USER *)user.bytes)->User.Sid, (PSID)command->caller_sid) &&
+                CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, admin_sid, &admin_size) &&
+                CheckTokenMembership(token, admin_sid, &administrator) && !administrator;
+        CloseHandle(token);
+    }
+    if (!RevertToSelf())
+        FatalError("Unable to revert command pipe client impersonation");
+    return allowed;
+}
+
 static bool PipeReadFrame(UnixCommand *command, UnixClient *client)
 {
     char *end = memchr(client->input, '\n', client->input_size);
@@ -724,7 +774,8 @@ static bool PipeReadFrame(UnixCommand *command, UnixClient *client)
         }
         *end = '\0';
         const bool sent = client->version == 0
-                ? UnixCommandHandshake(client, client->input, false)
+                ? (PipeAuthorizeClient(command, client) &&
+                          UnixCommandHandshake(client, client->input, false))
                 : UnixCommandExecute(command, client->input, client);
         client->input_size -= length + 1;
         memmove(client->input, end + 1, client->input_size);
@@ -788,6 +839,159 @@ static void PipeCloseAll(UnixCommand *command)
     }
 }
 
+static bool PipeLookupServiceSid(const wchar_t *name, PSID sid)
+{
+    static const wchar_t prefix[] = L"NT SERVICE\\";
+    wchar_t qualified[ARRAY_SIZE(prefix) + 256];
+    if (wcslen(name) > ARRAY_SIZE(qualified) - ARRAY_SIZE(prefix))
+        return false;
+    wcscpy(qualified, prefix);
+    wcscat(qualified, name);
+
+    wchar_t domain[256];
+    DWORD sid_size = SECURITY_MAX_SID_SIZE;
+    DWORD domain_size = ARRAY_SIZE(domain);
+    SID_NAME_USE use;
+    return LookupAccountNameW(NULL, qualified, sid, &sid_size, domain, &domain_size, &use);
+}
+
+static bool PipeCallerUsesVirtualAccount(const wchar_t *name)
+{
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+    if (scm == NULL)
+        return false;
+
+    SC_HANDLE service = OpenServiceW(scm, name, SERVICE_QUERY_CONFIG);
+    bool enabled = false;
+    if (service != NULL) {
+        SERVICE_SID_INFO info;
+        DWORD needed;
+        enabled = QueryServiceConfig2W(service, SERVICE_CONFIG_SERVICE_SID_INFO,
+                          (BYTE *)&info, sizeof(info), &needed) &&
+                info.dwServiceSidType != SERVICE_SID_TYPE_NONE;
+        if (enabled) {
+            QueryServiceConfigW(service, NULL, 0, &needed);
+            enabled = false;
+            if (GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
+                QUERY_SERVICE_CONFIGW *config = SCMalloc(needed);
+                if (config != NULL) {
+                    if (QueryServiceConfigW(service, config, needed, &needed)) {
+                        static const wchar_t prefix[] = L"NT SERVICE\\";
+                        const wchar_t *account = config->lpServiceStartName;
+                        enabled = account != NULL &&
+                                _wcsnicmp(account, prefix, ARRAY_SIZE(prefix) - 1) == 0 &&
+                                _wcsicmp(account + ARRAY_SIZE(prefix) - 1, name) == 0;
+                    }
+                    SCFree(config);
+                }
+            }
+        }
+        CloseServiceHandle(service);
+    }
+    CloseServiceHandle(scm);
+    return enabled;
+}
+
+static PSECURITY_DESCRIPTOR PipeSecurityDescriptor(UnixCommand *command)
+{
+    const char *caller = NULL;
+    const char *debug_access = NULL;
+    SCConfGetNonNull("unix-command.windows-allowed-service", &caller);
+    SCConfGetNonNull("unix-command.windows-debug-access", &debug_access);
+    if (debug_access != NULL && !SCConfValIsTrue(debug_access) && !SCConfValIsFalse(debug_access)) {
+        SCLogError("unix-command.windows-debug-access must be a boolean");
+        return NULL;
+    }
+    PSECURITY_DESCRIPTOR descriptor = NULL;
+    if (debug_access != NULL && SCConfValIsTrue(debug_access)) {
+#ifdef HAVE_WINDOWS_COMMAND_DEBUG
+        if (caller != NULL || SCConfGetNode("unix-command.windows-allowed-commands") != NULL) {
+            SCLogError("Choose either windows-debug-access or the service-only command settings");
+            return NULL;
+        }
+        SCLogWarning("Command pipe debug access allows LocalSystem and elevated Administrators");
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    L"D:P(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &descriptor, NULL)) {
+            SCLogError("Unable to create command pipe security descriptor: %lu", GetLastError());
+            return NULL;
+        }
+        return descriptor;
+#else
+        SCLogError("Windows command pipe debug access is disabled in this build");
+        return NULL;
+#endif
+    }
+
+    const SCConfNode *commands = SCConfGetNode("unix-command.windows-allowed-commands");
+    if (commands == NULL || !SCConfNodeIsSequence(commands) || TAILQ_EMPTY(&commands->head)) {
+        SCLogError("Configure a nonempty windows-allowed-commands sequence");
+        return NULL;
+    }
+    const SCConfNode *entry;
+    TAILQ_FOREACH (entry, &commands->head, next) {
+        if (entry->val == NULL || entry->val[0] == '\0' || !TAILQ_EMPTY(&entry->head)) {
+            SCLogError("windows-allowed-commands must contain command names");
+            return NULL;
+        }
+    }
+
+    const wchar_t *server_name = SCServiceGetName();
+    if (server_name == NULL) {
+        SCLogError("The command pipe requires a Windows service or explicit windows-debug-access");
+        return NULL;
+    }
+    wchar_t caller_name[257];
+    if (caller == NULL || caller[0] == '\0' || strpbrk(caller, "\\/") != NULL ||
+            MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, caller, -1,
+                    caller_name, ARRAY_SIZE(caller_name)) == 0) {
+        SCLogError("Set windows-allowed-service to the caller's Windows service name");
+        return NULL;
+    }
+
+    DWORD server_sid[SECURITY_MAX_SID_SIZE / sizeof(DWORD)];
+    BOOL server_member = FALSE;
+    if (!PipeLookupServiceSid(server_name, server_sid) ||
+            !CheckTokenMembership(NULL, server_sid, &server_member) || !server_member) {
+        SCLogError("The Suricata process requires its own enabled Windows service SID");
+        return NULL;
+    }
+    if (!PipeCallerUsesVirtualAccount(caller_name) ||
+            !PipeLookupServiceSid(caller_name, command->caller_sid) ||
+            EqualSid(server_sid, command->caller_sid)) {
+        SCLogError("windows-allowed-service must name a different service running under "
+                   "its own NT SERVICE account with its service SID enabled");
+        return NULL;
+    }
+
+    LPWSTR server_string = NULL;
+    LPWSTR caller_string = NULL;
+    if (ConvertSidToStringSidW(server_sid, &server_string) &&
+            ConvertSidToStringSidW(command->caller_sid, &caller_string)) {
+        wchar_t acl[512];
+        /* OWNER RIGHTS suppresses the owner's implicit WRITE_DAC. The server
+         * needs generic read/write to create instances. The caller only needs
+         * data access and the attributes that Windows checks when opening. */
+        const DWORD caller_access = SYNCHRONIZE | FILE_READ_DATA | FILE_WRITE_DATA |
+                FILE_READ_ATTRIBUTES;
+        const int length = swprintf(acl, ARRAY_SIZE(acl),
+                L"D:P(A;;RC;;;OW)(A;;GRGW;;;%ls)(A;;0x%08lx;;;%ls)",
+                server_string, caller_access, caller_string);
+        if (length > 0 && (size_t)length < ARRAY_SIZE(acl))
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    acl, SDDL_REVISION_1, &descriptor, NULL);
+    }
+    if (server_string != NULL)
+        LocalFree(server_string);
+    if (caller_string != NULL)
+        LocalFree(caller_string);
+    if (descriptor == NULL) {
+        SCLogError("Unable to create service-only command pipe security descriptor");
+    } else {
+        command->allowed_commands = commands;
+    }
+    return descriptor;
+}
+
 static int PipeNew(UnixCommand *command)
 {
     const char *name = PIPE_TARGET;
@@ -805,13 +1009,10 @@ static int PipeNew(UnixCommand *command)
         SCLogError("Invalid command pipe name");
         return 0;
     }
-    PSECURITY_DESCRIPTOR descriptor = NULL;
-    /* A protected DACL grants access only to LocalSystem and Administrators. */
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                L"D:P(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &descriptor, NULL)) {
-        SCLogError("Unable to create command pipe security descriptor: %lu", GetLastError());
+    command->allowed_commands = NULL;
+    PSECURITY_DESCRIPTOR descriptor = PipeSecurityDescriptor(command);
+    if (descriptor == NULL)
         return 0;
-    }
 
     SECURITY_ATTRIBUTES security = {
         .nLength = sizeof(security),
@@ -846,6 +1047,26 @@ static int PipeNew(UnixCommand *command)
     }
     SCLogInfo("command pipe '%s'", name);
     return 1;
+}
+
+static bool PipeValidateCommands(const UnixCommand *command)
+{
+    if (command->allowed_commands == NULL)
+        return true;
+
+    const SCConfNode *entry;
+    TAILQ_FOREACH (entry, &command->allowed_commands->head, next) {
+        const Command *registered;
+        TAILQ_FOREACH (registered, &command->commands, next) {
+            if (strcmp(registered->name, entry->val) == 0)
+                break;
+        }
+        if (registered == NULL) {
+            SCLogError("Unknown command in windows-allowed-commands: %s", entry->val);
+            return false;
+        }
+    }
+    return true;
 }
 
 static int PipeMain(UnixCommand *command)
@@ -1127,6 +1348,8 @@ static TmEcode UnixManagerListCommand(json_t *cmd,
     }
 
     TAILQ_FOREACH(lcmd, &gcmd->commands, next) {
+        if (!UnixCommandAllowed(gcmd, lcmd->name))
+            continue;
         json_array_append_new(jarray, json_string(lcmd->name));
         i++;
     }
@@ -1458,6 +1681,15 @@ void UnixManagerThreadSpawnNonRunmode(const bool unix_socket)
             /* For backward compatibility */
             UnixManagerRegisterCommand("ebpf-bypassed-stat",
                                        LiveDeviceGetBypassedStats, NULL, 0);
+#endif
+#ifdef OS_WIN32
+            if (!PipeValidateCommands(&command)) {
+                PipeCloseAll(&command);
+                int failure_fatal = 0;
+                if (SCConfGetBool("engine.init-failure-fatal", &failure_fatal) && failure_fatal)
+                    FatalError("Invalid command pipe allowlist");
+                return;
+            }
 #endif
             UnixManagerThreadSpawn(0);
         }

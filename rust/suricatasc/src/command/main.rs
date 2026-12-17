@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2023 Open Information Security Foundation
 // SPDX-License-Identifier: GPL-2.0-only
 
-use crate::command::client::{Client, ClientError, Response};
+use crate::command::client::{Client, ClientError, Response, ServerIdentity};
 use crate::command::commands::CommandParser;
 use crate::command::commands::Commands;
 use crate::command::rustyprompt::RustyPrompt;
@@ -32,10 +32,36 @@ struct Args {
 
     /// Optional path to the Suricata command endpoint
     socket: Option<String>,
+
+    /// Windows service expected to own the command pipe
+    #[cfg(windows)]
+    #[arg(long, default_value = "Suricata")]
+    windows_service: String,
+
+    /// Allow a foreground Windows command server in a debug build
+    #[cfg(all(windows, feature = "windows-command-debug"))]
+    #[arg(long)]
+    windows_debug_access: bool,
+}
+
+impl Args {
+    fn server_identity(&self) -> ServerIdentity {
+        #[cfg(all(windows, feature = "windows-command-debug"))]
+        if self.windows_debug_access {
+            return ServerIdentity::Debug;
+        }
+
+        #[cfg(windows)]
+        return ServerIdentity::Service(self.windows_service.clone());
+
+        #[cfg(unix)]
+        ()
+    }
 }
 
 pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
+    let identity = args.server_identity();
     let socket_filename = args.socket.unwrap_or_else(default_endpoint);
 
     let verbose = args.verbose;
@@ -43,7 +69,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("Using Suricata command endpoint: {}", socket_filename);
     }
 
-    let client = match Client::connect(&socket_filename, verbose) {
+    let client = match Client::connect(&socket_filename, verbose, identity) {
         Ok(client) => client,
         Err(err) => {
             eprintln!("Unable to connect to {}: {}", socket_filename, err);

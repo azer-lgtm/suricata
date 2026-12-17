@@ -12,35 +12,17 @@ use std::fs::File as Stream;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream as Stream;
 
-#[cfg(unix)]
-fn connect(endpoint: &str) -> std::io::Result<Stream> {
-    Stream::connect(endpoint)
-}
-
 #[cfg(windows)]
-fn connect(endpoint: &str) -> std::io::Result<Stream> {
-    use std::{fs::OpenOptions, io, os::windows::fs::OpenOptionsExt};
+use crate::command::windows::connect as connect_stream;
+#[cfg(windows)]
+pub use crate::command::windows::ServerIdentity;
 
-    const LOCAL_PIPE_PREFIX: &str = r"\\.\pipe\";
-    const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
-    let local = endpoint
-        .get(..LOCAL_PIPE_PREFIX.len())
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(LOCAL_PIPE_PREFIX));
-    if !local
-        || endpoint.len() == LOCAL_PIPE_PREFIX.len()
-        || endpoint[LOCAL_PIPE_PREFIX.len()..].contains(['\\', '/'])
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected a local named pipe",
-        ));
-    }
+#[cfg(unix)]
+pub type ServerIdentity = ();
 
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .security_qos_flags(SECURITY_IDENTIFICATION)
-        .open(endpoint)
+#[cfg(unix)]
+fn connect_stream(endpoint: &str, _: &ServerIdentity) -> std::io::Result<Stream> {
+    Stream::connect(endpoint)
 }
 
 #[derive(Debug, Error)]
@@ -56,6 +38,7 @@ pub enum ClientError {
 pub struct Client {
     filename: String,
     stream: BufReader<Stream>,
+    identity: ServerIdentity,
 
     // If set, the client will print to stdout the messages sent and
     // received. Primarily useful when running with the interactive
@@ -64,12 +47,15 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn connect<T: AsRef<str>>(filename: T, verbose: bool) -> Result<Self, ClientError> {
+    pub fn connect<T: AsRef<str>>(
+        filename: T, verbose: bool, identity: ServerIdentity,
+    ) -> Result<Self, ClientError> {
         let filename = filename.as_ref().to_string();
-        let stream = BufReader::new(connect(&filename)?);
+        let stream = BufReader::new(connect_stream(&filename, &identity)?);
         let mut client = Self {
             filename,
             stream,
+            identity,
             verbose,
         };
         client.handshake()?;
@@ -80,7 +66,7 @@ impl Client {
         if self.verbose {
             println!("Reconnecting to command endpoint: {}", self.filename);
         }
-        self.stream = BufReader::new(connect(&self.filename)?);
+        self.stream = BufReader::new(connect_stream(&self.filename, &self.identity)?);
         self.handshake()?;
         Ok(())
     }
