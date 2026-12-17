@@ -28,10 +28,21 @@ YAML to preserve backslashes. ::
     enabled: yes
     filename: '\\.\pipe\suricata-custom'
 
-Run ``suricatasc.exe -c version`` from an elevated shell to query the
-default pipe. Pass a custom pipe name as the optional positional endpoint
-argument. Windows permits LocalSystem and elevated local Administrators to
-connect. The pipe accepts local connections using protocol version 0.2.
+Set ``unix-command.windows-allowed-service`` to the Service Control Manager
+name of the service that runs ``suricatasc.exe``. Both Suricata and the caller
+must run as Windows services with their service SIDs enabled. Configure the
+SID type with ``sc.exe sidtype <service-name> unrestricted`` before starting
+each service. The pipe authorizes the caller by its service SID, so services
+running under the same Windows account have independent access. The caller
+can send commands and read replies through the local pipe using protocol 0.2.
+
+For foreground troubleshooting or administration from an elevated shell,
+set ``unix-command.windows-debug-access`` to ``yes`` and omit
+``windows-allowed-service``. This mode grants access to LocalSystem and
+elevated local Administrators. Debug access is disabled by default.
+
+Run ``suricatasc.exe -c version`` to query the default pipe. Pass a custom
+pipe name as the optional positional endpoint argument.
 Use ``suricatasc -c command-list`` to see which commands the running build
 supports.
 

@@ -23,6 +23,9 @@ fn connect(endpoint: &str) -> std::io::Result<Stream> {
 
     const LOCAL_PIPE_PREFIX: &str = r"\\.\pipe\";
     const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
+    const FILE_READ_DATA: u32 = 0x0001;
+    const FILE_WRITE_DATA: u32 = 0x0002;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
     let local = endpoint
         .get(..LOCAL_PIPE_PREFIX.len())
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(LOCAL_PIPE_PREFIX));
@@ -37,8 +40,8 @@ fn connect(endpoint: &str) -> std::io::Result<Stream> {
     }
 
     OpenOptions::new()
-        .read(true)
-        .write(true)
+        // GENERIC_WRITE includes the right to create another pipe instance.
+        .access_mode(FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE)
         .security_qos_flags(SECURITY_IDENTIFICATION)
         .open(endpoint)
 }

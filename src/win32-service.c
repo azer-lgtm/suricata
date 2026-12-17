@@ -214,7 +214,14 @@ static DWORD WINAPI SCServiceCtrlHandlerEx(DWORD code, DWORD etype, LPVOID edata
 /**
  * \brief Service main function
  */
-static void WINAPI SCServiceMain(uint32_t argc, char** argv)
+static const wchar_t *service_name;
+
+const wchar_t *SCServiceGetName(void)
+{
+    return service_name;
+}
+
+static void WINAPI SCServiceMain(DWORD argc, LPWSTR *argv)
 {
     SERVICE_STATUS status = {
         SERVICE_WIN32,
@@ -226,7 +233,10 @@ static void WINAPI SCServiceMain(uint32_t argc, char** argv)
         0
     };
 
-    if ((service_status_handle = RegisterServiceCtrlHandlerEx((char *)PROG_NAME, SCServiceCtrlHandlerEx, NULL)) == (SERVICE_STATUS_HANDLE)0) {
+    service_name = argc > 0 ? argv[0] : NULL;
+    if (service_name == NULL ||
+            (service_status_handle = RegisterServiceCtrlHandlerExW(
+                     service_name, SCServiceCtrlHandlerEx, NULL)) == NULL) {
         SCLogError("Can't register service control handler: %d", (int)GetLastError());
         return;
     }
@@ -268,8 +278,9 @@ static void WINAPI SCServiceMain(uint32_t argc, char** argv)
  */
 int SCServiceInit(int argc, char **argv)
 {
-    SERVICE_TABLE_ENTRY	DispatchTable[]	= {
-        {(char *)PROG_NAME, (LPSERVICE_MAIN_FUNCTION) SCServiceMain},
+    wchar_t entry_name[] = L"" PROG_NAME;
+    SERVICE_TABLE_ENTRYW DispatchTable[] = {
+        { entry_name, SCServiceMain },
         {NULL, NULL}
     };
 
@@ -287,7 +298,7 @@ int SCServiceInit(int argc, char **argv)
 
     SCLogInfo("Entering service control dispatcher...");
 
-    if (!StartServiceCtrlDispatcher(DispatchTable)) {
+    if (!StartServiceCtrlDispatcherW(DispatchTable)) {
         /* exit with failure */
         exit(EXIT_FAILURE);
     }

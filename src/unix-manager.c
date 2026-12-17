@@ -49,6 +49,7 @@
 #ifdef HAVE_COMMAND_TRANSPORT
 #ifdef OS_WIN32
 #include <sddl.h>
+#include "win32-service.h"
 #else
 #include <sys/un.h>
 #include <sys/stat.h>
@@ -788,6 +789,120 @@ static void PipeCloseAll(UnixCommand *command)
     }
 }
 
+static bool PipeLookupServiceSid(const wchar_t *name, PSID sid)
+{
+    static const wchar_t prefix[] = L"NT SERVICE\\";
+    wchar_t qualified[ARRAY_SIZE(prefix) + 256];
+    if (wcslen(name) > ARRAY_SIZE(qualified) - ARRAY_SIZE(prefix))
+        return false;
+    wcscpy(qualified, prefix);
+    wcscat(qualified, name);
+
+    wchar_t domain[256];
+    DWORD sid_size = SECURITY_MAX_SID_SIZE;
+    DWORD domain_size = ARRAY_SIZE(domain);
+    SID_NAME_USE use;
+    return LookupAccountNameW(NULL, qualified, sid, &sid_size, domain, &domain_size, &use);
+}
+
+static bool PipeServiceHasSid(const wchar_t *name)
+{
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+    if (scm == NULL)
+        return false;
+
+    SC_HANDLE service = OpenServiceW(scm, name, SERVICE_QUERY_CONFIG);
+    bool enabled = false;
+    if (service != NULL) {
+        SERVICE_SID_INFO info;
+        DWORD needed;
+        enabled = QueryServiceConfig2W(service, SERVICE_CONFIG_SERVICE_SID_INFO,
+                          (BYTE *)&info, sizeof(info), &needed) &&
+                info.dwServiceSidType != SERVICE_SID_TYPE_NONE;
+        CloseServiceHandle(service);
+    }
+    CloseServiceHandle(scm);
+    return enabled;
+}
+
+static PSECURITY_DESCRIPTOR PipeSecurityDescriptor(void)
+{
+    const char *caller = NULL;
+    const char *debug_access = NULL;
+    SCConfGetNonNull("unix-command.windows-allowed-service", &caller);
+    SCConfGetNonNull("unix-command.windows-debug-access", &debug_access);
+    if (debug_access != NULL && !SCConfValIsTrue(debug_access) && !SCConfValIsFalse(debug_access)) {
+        SCLogError("unix-command.windows-debug-access must be a boolean");
+        return NULL;
+    }
+    PSECURITY_DESCRIPTOR descriptor = NULL;
+    if (debug_access != NULL && SCConfValIsTrue(debug_access)) {
+        if (caller != NULL) {
+            SCLogError("Choose either windows-debug-access or windows-allowed-service");
+            return NULL;
+        }
+        SCLogWarning("Command pipe debug access allows LocalSystem and elevated Administrators");
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    L"D:P(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &descriptor, NULL)) {
+            SCLogError("Unable to create command pipe security descriptor: %lu", GetLastError());
+            return NULL;
+        }
+        return descriptor;
+    }
+
+    const wchar_t *server_name = SCServiceGetName();
+    if (server_name == NULL) {
+        SCLogError("The command pipe requires a Windows service or explicit windows-debug-access");
+        return NULL;
+    }
+    wchar_t caller_name[257];
+    if (caller == NULL || caller[0] == '\0' || strpbrk(caller, "\\/") != NULL ||
+            MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, caller, -1,
+                    caller_name, ARRAY_SIZE(caller_name)) == 0) {
+        SCLogError("Set windows-allowed-service to the caller's Windows service name");
+        return NULL;
+    }
+
+    DWORD server_sid[SECURITY_MAX_SID_SIZE / sizeof(DWORD)];
+    DWORD caller_sid[SECURITY_MAX_SID_SIZE / sizeof(DWORD)];
+    BOOL server_member = FALSE;
+    if (!PipeLookupServiceSid(server_name, server_sid) ||
+            !CheckTokenMembership(NULL, server_sid, &server_member) || !server_member) {
+        SCLogError("The Suricata process requires its own enabled Windows service SID");
+        return NULL;
+    }
+    if (!PipeServiceHasSid(caller_name) || !PipeLookupServiceSid(caller_name, caller_sid) ||
+            EqualSid(server_sid, caller_sid)) {
+        SCLogError("windows-allowed-service must name a different service with an enabled SID");
+        return NULL;
+    }
+
+    LPWSTR server_string = NULL;
+    LPWSTR caller_string = NULL;
+    if (ConvertSidToStringSidW(server_sid, &server_string) &&
+            ConvertSidToStringSidW(caller_sid, &caller_string)) {
+        wchar_t acl[512];
+        /* OWNER RIGHTS suppresses the owner's implicit WRITE_DAC. The server
+         * needs generic read/write to create instances. The caller only needs
+         * data access and the attributes that Windows checks when opening. */
+        const DWORD caller_access = SYNCHRONIZE | FILE_READ_DATA | FILE_WRITE_DATA |
+                FILE_READ_ATTRIBUTES;
+        const int length = swprintf(acl, ARRAY_SIZE(acl),
+                L"D:P(A;;RC;;;OW)(A;;GRGW;;;%ls)(A;;0x%08lx;;;%ls)",
+                server_string, caller_access, caller_string);
+        if (length > 0 && (size_t)length < ARRAY_SIZE(acl))
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    acl, SDDL_REVISION_1, &descriptor, NULL);
+    }
+    if (server_string != NULL)
+        LocalFree(server_string);
+    if (caller_string != NULL)
+        LocalFree(caller_string);
+    if (descriptor == NULL)
+        SCLogError("Unable to create service-only command pipe security descriptor");
+    return descriptor;
+}
+
 static int PipeNew(UnixCommand *command)
 {
     const char *name = PIPE_TARGET;
@@ -805,13 +920,9 @@ static int PipeNew(UnixCommand *command)
         SCLogError("Invalid command pipe name");
         return 0;
     }
-    PSECURITY_DESCRIPTOR descriptor = NULL;
-    /* A protected DACL grants access only to LocalSystem and Administrators. */
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                L"D:P(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &descriptor, NULL)) {
-        SCLogError("Unable to create command pipe security descriptor: %lu", GetLastError());
+    PSECURITY_DESCRIPTOR descriptor = PipeSecurityDescriptor();
+    if (descriptor == NULL)
         return 0;
-    }
 
     SECURITY_ATTRIBUTES security = {
         .nLength = sizeof(security),

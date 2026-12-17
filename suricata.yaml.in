@@ -1448,12 +1448,14 @@ host-mode: auto
 #default-packet-size: 1514
 
 # Local command endpoint for suricatasc. On UNIX, auto enables the socket
-# in live capture mode. On Windows, set enabled to yes to open a local
-# named pipe for LocalSystem and elevated local Administrators.
+# in live capture mode. On Windows, set enabled to yes and name the caller
+# service to open a local named pipe with service-only access.
 unix-command:
   enabled: auto
   #filename: custom.socket
   # Windows alternative: filename: '\\.\pipe\suricata-custom'
+  #windows-allowed-service: SuricataController
+  #windows-debug-access: no
 
 # Magic file. The extension .mgc is added to the value here.
 #magic-file: /usr/share/file/magic

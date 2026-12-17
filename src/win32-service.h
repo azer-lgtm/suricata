@@ -26,6 +26,7 @@
 
 #ifdef OS_WIN32
 int SCRunningAsService(void);
+const wchar_t *SCServiceGetName(void);
 int SCServiceInit(int argc, char **argv);
 int SCServiceInstall(int argc, char **argv);
 int SCServiceRemove(void);
