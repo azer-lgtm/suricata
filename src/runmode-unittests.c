@@ -117,6 +117,7 @@
 #include "decode-pppoe.h"
 
 #include "output-json-stats.h"
+#include "output-json-anomaly.h"
 
 #ifdef OS_WIN32
 #include "win32-syscall.h"
@@ -219,6 +220,7 @@ static void RegisterUnittests(void)
     SCProtoNameRegisterTests();
     UtilCIDRTests();
     OutputJsonStatsRegisterTests();
+    JsonAnomalyLogRegisterTests();
     CoredumpConfigRegisterTests();
 }
 #endif

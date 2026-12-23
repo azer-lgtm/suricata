@@ -46,6 +46,19 @@
 
    Dump Suricata's performance counters.
 
+.. describe:: config-reload eve-anomaly
+
+   Reread the configured YAML and apply the EVE anomaly logger's
+   ``enabled`` boolean. Include one ``anomaly`` entry under an enabled
+   ``eve-log`` output at startup. The entry is initialized with its
+   configured destination and event categories even when ``enabled: no``
+   starts it paused. Omitting ``enabled`` defaults to ``yes``.
+   Other outputs and rule alerts are unaffected.
+
+   On success, the command returns the group's effective ``enabled`` state.
+   Events skipped while paused are not replayed. Already submitted output
+   may still be buffered by the configured destination.
+
 .. describe:: ruleset-reload-rules
 
    Reload the ruleset and wait for completion.

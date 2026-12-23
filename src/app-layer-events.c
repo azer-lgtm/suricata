@@ -23,6 +23,7 @@
  */
 
 #include "app-layer-events.h"
+#include "output-json-anomaly.h"
 #include "util-enum.h"
 
 int SCAppLayerGetEventIdByName(const char *event_name, SCEnumCharMap *table, uint8_t *event_id)
@@ -121,7 +122,12 @@ void AppLayerDecoderEventsSetEventRaw(AppLayerDecoderEvents **sevents, uint8_t e
         (*sevents)->events_buffer_size += steps;
     }
 
-    (*sevents)->events[(*sevents)->cnt++] = event;
+    AppLayerDecoderEvents *events = *sevents;
+    uint8_t index = events->cnt++;
+    events->events[index] = event;
+    if (JsonAnomalyLogIsPaused()) {
+        events->anomaly_suppressed[index / 8] |= 1U << (index % 8);
+    }
 }
 
 void AppLayerDecoderEventsResetEvents(AppLayerDecoderEvents *events)
@@ -129,6 +135,7 @@ void AppLayerDecoderEventsResetEvents(AppLayerDecoderEvents *events)
     if (events != NULL) {
         events->cnt = 0;
         events->event_last_logged = 0;
+        memset(events->anomaly_suppressed, 0, sizeof(events->anomaly_suppressed));
     }
 }
 

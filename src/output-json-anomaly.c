@@ -28,6 +28,7 @@
 #include "detect.h"
 #include "flow.h"
 #include "conf.h"
+#include "conf-yaml-loader.h"
 #include "app-layer.h"
 #include "app-layer-events.h"
 #include "app-layer-parser.h"
@@ -55,6 +56,7 @@
 #include "util-optimize.h"
 #include "util-buffer.h"
 #include "util-validate.h"
+#include "util-unittest.h"
 
 #define MODULE_NAME "JsonAnomalyLog"
 
@@ -85,6 +87,91 @@ typedef struct JsonAnomalyLogThread_ {
 
 #define MAX_ANOMALY_LOGGERS 1
 static int anomaly_loggers = 0;
+
+enum AnomalyLogState {
+    ANOMALY_LOG_UNMANAGED,
+    ANOMALY_LOG_ENABLED,
+    ANOMALY_LOG_PAUSED,
+};
+
+/* Serialize a toggle with packet and transaction log writes. */
+static SCRWLock anomaly_reload_lock = PTHREAD_RWLOCK_INITIALIZER;
+static SC_ATOMIC_DECLARE(unsigned int, anomaly_log_state);
+static bool anomaly_state_final;
+static bool anomaly_initial_enabled;
+
+bool JsonAnomalyLogIsPaused(void)
+{
+    return SC_ATOMIC_GET(anomaly_log_state) == ANOMALY_LOG_PAUSED;
+}
+
+static bool AnomalyLogParseEnabled(const SCConfNode *node, bool *enabled)
+{
+    if (node == NULL) {
+        *enabled = true;
+        return true;
+    }
+    if (node->val == NULL || SCConfNodeHasChildren(node))
+        return false;
+    if (!SCConfValIsTrue(node->val) && !SCConfValIsFalse(node->val))
+        return false;
+    *enabled = SCConfValIsTrue(node->val);
+    return true;
+}
+
+static const SCConfNode *AnomalyLogFindType(const SCConfNode *root)
+{
+    const SCConfNode *outputs = SCConfNodeLookupChild(root, "outputs");
+    if (outputs == NULL || !SCConfNodeIsSequence(outputs))
+        return NULL;
+
+    const SCConfNode *anomaly = NULL;
+    const SCConfNode *output;
+    TAILQ_FOREACH (output, &outputs->head, next) {
+        const SCConfNode *eve = SCConfNodeLookupChild(output, "eve-log");
+        if (eve == NULL || !SCConfNodeChildValueIsTrue(eve, "enabled"))
+            continue;
+
+        const SCConfNode *types = SCConfNodeLookupChild(eve, "types");
+        if (types == NULL || !SCConfNodeIsSequence(types))
+            continue;
+
+        const SCConfNode *type;
+        TAILQ_FOREACH (type, &types->head, next) {
+            if (type->val == NULL || strcmp(type->val, "anomaly") != 0)
+                continue;
+            if (anomaly != NULL)
+                return NULL;
+            anomaly = type;
+        }
+    }
+    return anomaly;
+}
+
+const char *JsonAnomalyLogReload(const SCConfNode *root, bool *enabled)
+{
+    if (SC_ATOMIC_GET(anomaly_log_state) == ANOMALY_LOG_UNMANAGED)
+        return "No EVE anomaly logger was configured at startup";
+
+    const SCConfNode *type = AnomalyLogFindType(root);
+    if (type == NULL)
+        return "Expected one anomaly logger under enabled EVE outputs";
+
+    const SCConfNode *anomaly = SCConfNodeLookupChild(type, "anomaly");
+    const SCConfNode *setting =
+            anomaly != NULL ? SCConfNodeLookupChild(anomaly, "enabled") : NULL;
+    if (anomaly_state_final) {
+        *enabled = anomaly_initial_enabled;
+    } else if (!AnomalyLogParseEnabled(setting, enabled)) {
+        return "EVE anomaly enabled must be a boolean";
+    }
+
+    SCRWLockWRLock(&anomaly_reload_lock);
+    SC_ATOMIC_SET(anomaly_log_state, *enabled ? ANOMALY_LOG_ENABLED : ANOMALY_LOG_PAUSED);
+    SCRWLockUnlock(&anomaly_reload_lock);
+    return NULL;
+}
+
 static bool OutputAnomalyLoggerEnable(void)
 {
     if (anomaly_loggers < MAX_ANOMALY_LOGGERS) {
@@ -152,8 +239,13 @@ static int AnomalyDecodeEventJson(ThreadVars *tv, JsonAnomalyLogThread *aft,
 
 static int AnomalyAppLayerDecoderEventJson(ThreadVars *tv, JsonAnomalyLogThread *aft,
         const Packet *p, AppLayerDecoderEvents *decoder_events, bool is_pktlayer, const char *layer,
-        uint64_t tx_id)
+        uint64_t tx_id, bool enabled)
 {
+    if (!enabled) {
+        decoder_events->event_last_logged = decoder_events->cnt;
+        return TM_ECODE_OK;
+    }
+
     const char *alprotoname = AppLayerGetProtoName(p->flow->alproto);
 
     SCLogDebug("decoder_events %p event_count %d (last logged %d) %s",
@@ -162,6 +254,11 @@ static int AnomalyAppLayerDecoderEventJson(ThreadVars *tv, JsonAnomalyLogThread 
                 tx_id != TX_ID_UNUSED ? "tx" : "no-tx");
 
     for (int i = decoder_events->event_last_logged; i < decoder_events->cnt; i++) {
+        if (AppLayerDecoderEventAnomalySuppressed(decoder_events, i)) {
+            decoder_events->event_last_logged++;
+            continue;
+        }
+
         SCJsonBuilder *js;
         if (tx_id != TX_ID_UNUSED) {
             js = CreateEveHeaderWithTxId(p, LOG_DIR_PACKET, ANOMALY_EVENT_TYPE, NULL, tx_id,
@@ -218,11 +315,13 @@ static int JsonAnomalyTxLogger(ThreadVars *tv, void *thread_data, const Packet *
         return TM_ECODE_OK;
     }
 
-    AppLayerDecoderEvents *decoder_events;
-    decoder_events = AppLayerParserGetEventsByTx(f->proto, f->alproto, tx);
+    AppLayerDecoderEvents *decoder_events = AppLayerParserGetEventsByTx(f->proto, f->alproto, tx);
     if (decoder_events && decoder_events->event_last_logged < decoder_events->cnt) {
-        SCLogDebug("state %p, tx: %p, tx_id: %"PRIu64, state, tx, tx_id);
-        AnomalyAppLayerDecoderEventJson(tv, aft, p, decoder_events, false, "proto_parser", tx_id);
+        SCLogDebug("state %p, tx: %p, tx_id: %" PRIu64, state, tx, tx_id);
+        SCRWLockRDLock(&anomaly_reload_lock);
+        AnomalyAppLayerDecoderEventJson(
+                tv, aft, p, decoder_events, false, "proto_parser", tx_id, !JsonAnomalyLogIsPaused());
+        SCRWLockUnlock(&anomaly_reload_lock);
     }
     return TM_ECODE_OK;
 }
@@ -238,12 +337,13 @@ static inline bool AnomalyHasPacketAppLayerEvents(const Packet *p)
     return p->app_layer_events && p->app_layer_events->cnt;
 }
 
-static int AnomalyJson(ThreadVars *tv, JsonAnomalyLogThread *aft, const Packet *p)
+static int AnomalyJson(
+        ThreadVars *tv, JsonAnomalyLogThread *aft, const Packet *p, bool enabled)
 {
     int rc = TM_ECODE_OK;
 
     /* decode or stream */
-    if (aft->json_output_ctx->flags & LOG_JSON_PACKET_TYPE) {
+    if (enabled && (aft->json_output_ctx->flags & LOG_JSON_PACKET_TYPE)) {
         if (p->events.cnt) {
             rc = AnomalyDecodeEventJson(tv, aft, p);
         }
@@ -254,7 +354,7 @@ static int AnomalyJson(ThreadVars *tv, JsonAnomalyLogThread *aft, const Packet *
         /* app layer proto detect events */
         if (rc == TM_ECODE_OK && AnomalyHasPacketAppLayerEvents(p)) {
             rc = AnomalyAppLayerDecoderEventJson(
-                    tv, aft, p, p->app_layer_events, true, "proto_detect", TX_ID_UNUSED);
+                    tv, aft, p, p->app_layer_events, true, "proto_detect", TX_ID_UNUSED, enabled);
         }
 
         /* parser state events */
@@ -263,7 +363,7 @@ static int AnomalyJson(ThreadVars *tv, JsonAnomalyLogThread *aft, const Packet *
             AppLayerDecoderEvents *parser_events = AppLayerParserGetDecoderEvents(p->flow->alparser);
             if (parser_events && (parser_events->event_last_logged < parser_events->cnt)) {
                 rc = AnomalyAppLayerDecoderEventJson(
-                        tv, aft, p, parser_events, false, "parser", TX_ID_UNUSED);
+                        tv, aft, p, parser_events, false, "parser", TX_ID_UNUSED, enabled);
             }
         }
     }
@@ -274,7 +374,10 @@ static int AnomalyJson(ThreadVars *tv, JsonAnomalyLogThread *aft, const Packet *
 static int JsonAnomalyLogger(ThreadVars *tv, void *thread_data, const Packet *p)
 {
     JsonAnomalyLogThread *aft = thread_data;
-    return AnomalyJson(tv, aft, p);
+    SCRWLockRDLock(&anomaly_reload_lock);
+    const int result = AnomalyJson(tv, aft, p, !JsonAnomalyLogIsPaused());
+    SCRWLockUnlock(&anomaly_reload_lock);
+    return result;
 }
 
 static bool JsonAnomalyLogCondition(ThreadVars *tv, void *thread_data, const Packet *p)
@@ -344,6 +447,7 @@ static void JsonAnomalyLogDeInitCtxSubHelper(OutputCtx *output_ctx)
 static void JsonAnomalyLogDeInitCtxSub(OutputCtx *output_ctx)
 {
     OutputAnomalyLoggerDisable();
+    SC_ATOMIC_SET(anomaly_log_state, ANOMALY_LOG_UNMANAGED);
 
     JsonAnomalyLogDeInitCtxSubHelper(output_ctx);
 }
@@ -437,9 +541,22 @@ static OutputInitResult JsonAnomalyLogInitCtxSub(SCConfNode *conf, OutputCtx *pa
         return result;
     }
 
+    const SCConfNode *setting = conf != NULL ? SCConfNodeLookupChild(conf, "enabled") : NULL;
+    bool enabled;
+    if (!AnomalyLogParseEnabled(setting, &enabled)) {
+        SCLogError("EVE anomaly enabled must be a boolean");
+        OutputAnomalyLoggerDisable();
+        return (OutputInitResult){ NULL, false };
+    }
+
     OutputInitResult result = JsonAnomalyLogInitCtxHelper(conf, parent_ctx);
     if (result.ok) {
         result.ctx->DeInit = JsonAnomalyLogDeInitCtxSub;
+        anomaly_state_final = setting != NULL && setting->final;
+        anomaly_initial_enabled = enabled;
+        SC_ATOMIC_SET(anomaly_log_state, enabled ? ANOMALY_LOG_ENABLED : ANOMALY_LOG_PAUSED);
+    } else {
+        OutputAnomalyLoggerDisable();
     }
 
     return result;
@@ -461,4 +578,101 @@ void JsonAnomalyLogRegister (void)
     OutputRegisterTxSubModule(LOGGER_JSON_ANOMALY, "eve-log", MODULE_NAME, "eve-log.anomaly",
             JsonAnomalyLogInitCtxHelper, ALPROTO_UNKNOWN, JsonAnomalyTxLogger,
             JsonAnomalyLogThreadInit, JsonAnomalyLogThreadDeinit);
+}
+
+#ifdef UNITTESTS
+static int JsonAnomalyReloadValidationTest(void)
+{
+    const char yaml[] =
+            "%YAML 1.1\n---\n"
+            "outputs:\n"
+            "  - eve-log:\n"
+            "      enabled: no\n"
+            "      types:\n"
+            "        - anomaly:\n"
+            "            enabled: yes\n"
+            "  - eve-log:\n"
+            "      enabled: yes\n"
+            "      types:\n"
+            "        - anomaly:\n"
+            "            enabled: no\n";
+    const char default_yaml[] =
+            "%YAML 1.1\n---\n"
+            "outputs:\n"
+            "  - eve-log:\n"
+            "      enabled: yes\n"
+            "      types: [anomaly]\n";
+    const char duplicate_yaml[] =
+            "%YAML 1.1\n---\n"
+            "outputs:\n"
+            "  - eve-log:\n"
+            "      enabled: yes\n"
+            "      types:\n"
+            "        - anomaly\n"
+            "        - anomaly:\n"
+            "            enabled: no\n";
+
+    SCConfCreateContextBackup();
+    SCConfInit();
+    const int loaded = SCConfYamlLoadString(yaml, sizeof(yaml) - 1);
+    SCConfNode *root = SCConfGetRootNode();
+    bool enabled = true;
+    SC_ATOMIC_SET(anomaly_log_state, ANOMALY_LOG_ENABLED);
+    const bool paused = loaded == 0 && JsonAnomalyLogReload(root, &enabled) == NULL &&
+                        !enabled && JsonAnomalyLogIsPaused();
+
+    const bool resumed = SCConfYamlLoadString(default_yaml, sizeof(default_yaml) - 1) == 0 &&
+                         JsonAnomalyLogReload(root, &enabled) == NULL && enabled &&
+                         !JsonAnomalyLogIsPaused();
+
+    const bool duplicate_rejected =
+            SCConfYamlLoadString(duplicate_yaml, sizeof(duplicate_yaml) - 1) == 0 &&
+            JsonAnomalyLogReload(root, &enabled) != NULL && !JsonAnomalyLogIsPaused();
+    SCConfNode *empty = SCConfNodeNew();
+    const bool missing_rejected =
+            empty != NULL && JsonAnomalyLogReload(empty, &enabled) != NULL &&
+            !JsonAnomalyLogIsPaused();
+
+    if (empty != NULL)
+        SCConfNodeFree(empty);
+    SC_ATOMIC_SET(anomaly_log_state, ANOMALY_LOG_UNMANAGED);
+    SCConfDeInit();
+    SCConfRestoreContextBackup();
+
+    FAIL_IF_NOT(paused && resumed && duplicate_rejected && missing_rejected);
+    PASS;
+}
+
+static int JsonAnomalyReloadEventRetentionTest(void)
+{
+    AppLayerDecoderEvents *events = NULL;
+
+    SC_ATOMIC_SET(anomaly_log_state, ANOMALY_LOG_PAUSED);
+    AppLayerDecoderEventsSetEventRaw(&events, 21);
+    SC_ATOMIC_SET(anomaly_log_state, ANOMALY_LOG_ENABLED);
+    AppLayerDecoderEventsSetEventRaw(&events, 22);
+    const bool retained = events != NULL && events->cnt == 2 &&
+                          AppLayerDecoderEventsIsEventSet(events, 21) &&
+                          AppLayerDecoderEventsIsEventSet(events, 22) &&
+                          AppLayerDecoderEventAnomalySuppressed(events, 0) &&
+                          !AppLayerDecoderEventAnomalySuppressed(events, 1);
+
+    AppLayerDecoderEventsResetEvents(events);
+    AppLayerDecoderEventsSetEventRaw(&events, 23);
+    const bool reset = events != NULL && events->cnt == 1 &&
+                       !AppLayerDecoderEventAnomalySuppressed(events, 0);
+    AppLayerDecoderEventsFreeEvents(&events);
+    SC_ATOMIC_SET(anomaly_log_state, ANOMALY_LOG_UNMANAGED);
+
+    FAIL_IF_NOT(retained && reset);
+    PASS;
+}
+#endif
+
+void JsonAnomalyLogRegisterTests(void)
+{
+#ifdef UNITTESTS
+    UtRegisterTest("JsonAnomalyReloadValidationTest", JsonAnomalyReloadValidationTest);
+    UtRegisterTest("JsonAnomalyReloadEventRetentionTest", JsonAnomalyReloadEventRetentionTest);
+#endif
 }

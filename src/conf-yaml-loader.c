@@ -29,6 +29,7 @@
 #include <yaml.h>
 #include "util-path.h"
 #include "util-debug.h"
+#include "util-atomic.h"
 #include "util-unittest.h"
 
 #define YAML_VERSION_MAJOR 1
@@ -44,7 +45,7 @@
 #define DEFAULT_NAME_LEN 16
 
 #define MANGLE_ERRORS_MAX 10
-static int mangle_errors = 0;
+static SC_ATOMIC_DECLARE(unsigned int, mangle_errors);
 
 static char *conf_dirname = NULL;
 
@@ -348,14 +349,14 @@ static int ConfYamlParse(
                                             ((strcmp(parent->name, "address-groups") == 0) ||
                                                     (strcmp(parent->name, "port-groups") == 0)))) {
                                     Mangle(node->name);
-                                    if (mangle_errors < MANGLE_ERRORS_MAX) {
+                                    if (SC_ATOMIC_GET(mangle_errors) < MANGLE_ERRORS_MAX &&
+                                            SC_ATOMIC_ADD(mangle_errors, 1) < MANGLE_ERRORS_MAX) {
                                         SCLogWarning(
                                                 "%s is deprecated. Please use %s on line %" PRIuMAX
                                                 ".",
                                                 value, node->name,
                                                 (uintmax_t)parser->mark.line + 1);
-                                        mangle_errors++;
-                                        if (mangle_errors >= MANGLE_ERRORS_MAX)
+                                        if (SC_ATOMIC_GET(mangle_errors) == MANGLE_ERRORS_MAX)
                                             SCLogWarning("not showing more "
                                                          "parameter name warnings.");
                                     }
@@ -486,12 +487,11 @@ static int ConfYamlParse(
  *
  * \retval 0 on success, -1 on failure.
  */
-int SCConfYamlLoadFile(const char *filename)
+static int ConfYamlLoadFileInto(const char *filename, SCConfNode *root, bool initialize_directory)
 {
     FILE *infile;
     yaml_parser_t parser;
     int ret;
-    SCConfNode *root = SCConfGetRootNode();
 
     if (yaml_parser_initialize(&parser) != 1) {
         SCLogError("failed to initialize yaml parser.");
@@ -517,7 +517,7 @@ int SCConfYamlLoadFile(const char *filename)
         return -1;
     }
 
-    if (conf_dirname == NULL) {
+    if (initialize_directory && conf_dirname == NULL) {
         ConfYamlSetConfDirname(filename);
     }
 
@@ -527,6 +527,20 @@ int SCConfYamlLoadFile(const char *filename)
     fclose(infile);
 
     return ret;
+}
+
+int SCConfYamlLoadFile(const char *filename)
+{
+    return ConfYamlLoadFileInto(filename, SCConfGetRootNode(), true);
+}
+
+/* The configuration directory is set at startup and shared with includes. */
+int SCConfYamlLoadFileInto(const char *filename, SCConfNode *root)
+{
+    if (conf_dirname == NULL)
+        return -1;
+
+    return ConfYamlLoadFileInto(filename, root, false);
 }
 
 /**

@@ -688,7 +688,8 @@ static void RunModeInitializeEveOutput(
         SCLogConfig("enabling 'eve-log' module '%s'", type->val);
 
         SCConfNode *sub_output_config = SCConfNodeLookupChild(type, type->val);
-        if (sub_output_config != NULL) {
+        /* The anomaly logger is initialized even when it starts paused. */
+        if (sub_output_config != NULL && strcmp(type->val, "anomaly") != 0) {
             const char *enabled = SCConfNodeLookupChildValue(sub_output_config, "enabled");
             if (enabled != NULL && !SCConfValIsTrue(enabled)) {
                 continue;

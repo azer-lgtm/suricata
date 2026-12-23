@@ -222,6 +222,8 @@ void SCRunmodeSet(SCRunMode run_mode);
 void SCEnableDefaultSignalHandlers(void);
 
 int SuriHasSigFile(void);
+struct SCConfNode_;
+struct SCConfNode_ *SuriLoadConfigSnapshot(void);
 
 void SuricataPreInit(const char *progname);
 void SuricataInit(void);

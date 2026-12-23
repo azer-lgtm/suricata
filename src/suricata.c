@@ -222,9 +222,39 @@ bool g_stats_eps_per_app_proto_errors = false;
 /** Suricata instance */
 SCInstance suricata;
 
+/* A daemon can change directories after loading its configuration. */
+static char config_snapshot_path[PATH_MAX];
+
 int SuriHasSigFile(void)
 {
     return (suricata.sig_file != NULL);
+}
+
+SCConfNode *SuriLoadConfigSnapshot(void)
+{
+    if (suricata.conf_filename == NULL)
+        return NULL;
+
+    SCConfNode *root = SCConfNodeNew();
+    if (root == NULL)
+        return NULL;
+
+    const char *path = suricata.conf_filename;
+    if (config_snapshot_path[0] != '\0')
+        path = config_snapshot_path;
+    if (SCConfYamlLoadFileInto(path, root) < 0)
+        goto error;
+    if (suricata.additional_configs != NULL) {
+        for (const char **file = suricata.additional_configs; *file != NULL; file++) {
+            if (SCConfYamlHandleInclude(root, *file) < 0)
+                goto error;
+        }
+    }
+    return root;
+
+error:
+    SCConfNodeFree(root);
+    return NULL;
 }
 
 int EngineModeIsUnknown(void)
@@ -1030,7 +1060,18 @@ TmEcode SCLoadYamlConfig(void)
     if (suri->conf_filename == NULL)
         suri->conf_filename = DEFAULT_CONF_FILE;
 
-    if (SCConfYamlLoadFile(suri->conf_filename) != 0) {
+    const char *path = suri->conf_filename;
+    config_snapshot_path[0] = '\0';
+#ifndef OS_WIN32
+    if (PathIsRelative(path)) {
+        char cwd[PATH_MAX];
+        if (getcwd(cwd, sizeof(cwd)) != NULL &&
+                PathMerge(config_snapshot_path, sizeof(config_snapshot_path), cwd, path) == 0) {
+            path = config_snapshot_path;
+        }
+    }
+#endif
+    if (SCConfYamlLoadFile(path) != 0) {
         /* Error already displayed. */
         SCReturnInt(TM_ECODE_FAILED);
     }

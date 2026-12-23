@@ -27,7 +27,11 @@
 #ifndef SURICATA_OUTPUT_JSON_ANOMALY_H
 #define SURICATA_OUTPUT_JSON_ANOMALY_H
 
+struct SCConfNode_;
 void JsonAnomalyLogRegister(void);
+bool JsonAnomalyLogIsPaused(void);
+const char *JsonAnomalyLogReload(const struct SCConfNode_ *root, bool *enabled);
+void JsonAnomalyLogRegisterTests(void);
 
-#endif /* __OUTPUT_JSON_ALERT_H__ */
+#endif /* SURICATA_OUTPUT_JSON_ANOMALY_H */
 

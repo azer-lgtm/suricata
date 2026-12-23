@@ -42,6 +42,8 @@ struct AppLayerDecoderEvents_ {
     uint8_t events_buffer_size;
     /* last logged */
     uint8_t event_last_logged;
+    /* Events created while runtime anomaly logging was paused remain available to rules. */
+    uint8_t anomaly_suppressed[UINT8_MAX / 8 + 1];
 };
 
 /* app layer pkt level events */
@@ -59,6 +61,12 @@ int AppLayerGetPktEventInfo(const char *event_name, uint8_t *event_id);
 int AppLayerGetEventInfoById(
         uint8_t event_id, const char **event_name, AppLayerEventType *event_type);
 void AppLayerDecoderEventsSetEventRaw(AppLayerDecoderEvents **sevents, uint8_t event);
+
+static inline bool AppLayerDecoderEventAnomalySuppressed(
+        const AppLayerDecoderEvents *events, uint8_t index)
+{
+    return (events->anomaly_suppressed[index / 8] & (1U << (index % 8))) != 0;
+}
 
 static inline int AppLayerDecoderEventsIsEventSet(
         const AppLayerDecoderEvents *devents, uint8_t event)

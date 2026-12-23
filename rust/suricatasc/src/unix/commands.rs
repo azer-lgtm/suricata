@@ -339,6 +339,13 @@ fn command_defs() -> Result<HashMap<String, Vec<Argument>>, serde_json::Error> {
 		"type": "string",
             },
 	],
+        "config-reload": [
+            {
+                "name": "group",
+                "required": true,
+                "type": "string",
+            },
+        ],
 	"memcap-set": [
             {
 		"name": "config",

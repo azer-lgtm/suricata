@@ -239,6 +239,9 @@ outputs:
             # By default, anomaly logging is enabled. When anomaly
             # logging is enabled, applayer anomaly reporting is
             # also enabled.
+            # This logger is initialized even when enabled is no. To apply
+            # a change to enabled while Suricata is running, run:
+            #   suricatasc -c 'config-reload eve-anomaly'
             enabled: yes
             #
             # Choose one or more types of anomaly logging and whether to enable

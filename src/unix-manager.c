@@ -49,6 +49,7 @@
 
 #include "output.h"
 #include "output-json.h"
+#include "output-json-anomaly.h"
 
 // MSG_NOSIGNAL does not exists on OS X
 #ifdef OS_DARWIN
@@ -749,6 +750,33 @@ static TmEcode UnixManagerReloadRulesWrapper(json_t *cmd, json_t *server_msg, vo
     SCReturnInt(TM_ECODE_OK);
 }
 
+static TmEcode UnixManagerReloadConfig(json_t *cmd, json_t *server_msg, void *data)
+{
+    const char *group = json_string_value(json_object_get(cmd, "group"));
+    if (group == NULL || strcmp(group, "eve-anomaly") != 0) {
+        json_object_set_new(server_msg, "message", json_string("Expected group eve-anomaly"));
+        return TM_ECODE_FAILED;
+    }
+
+    SCConfNode *root = SuriLoadConfigSnapshot();
+    if (root == NULL) {
+        json_object_set_new(server_msg, "message", json_string("Could not load configuration"));
+        return TM_ECODE_FAILED;
+    }
+
+    bool enabled;
+    const char *error = JsonAnomalyLogReload(root, &enabled);
+    SCConfNodeFree(root);
+    if (error != NULL) {
+        json_object_set_new(server_msg, "message", json_string(error));
+        return TM_ECODE_FAILED;
+    }
+
+    json_object_set_new(server_msg, "message",
+            json_pack("{s:s,s:b}", "group", group, "enabled", enabled));
+    return TM_ECODE_OK;
+}
+
 static TmEcode UnixManagerReloadRules(json_t *cmd, json_t *server_msg, void *data)
 {
     return UnixManagerReloadRulesWrapper(cmd, server_msg, data, 1);
@@ -1085,6 +1113,7 @@ int UnixManagerInit(void)
     UnixManagerRegisterCommand("capture-mode", UnixManagerCaptureModeCommand, &command, 0);
     UnixManagerRegisterCommand("conf-get", UnixManagerConfGetCommand, &command, UNIX_CMD_TAKE_ARGS);
     UnixManagerRegisterCommand("dump-counters", StatsOutputCounterSocket, NULL, 0);
+    UnixManagerRegisterCommand("config-reload", UnixManagerReloadConfig, NULL, UNIX_CMD_TAKE_ARGS);
     UnixManagerRegisterCommand("reload-rules", UnixManagerReloadRules, NULL, 0);
     UnixManagerRegisterCommand("ruleset-reload-rules", UnixManagerReloadRules, NULL, 0);
     UnixManagerRegisterCommand("ruleset-reload-nonblocking", UnixManagerNonBlockingReloadRules, NULL, 0);
