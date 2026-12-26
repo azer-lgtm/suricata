@@ -1028,6 +1028,8 @@ void OutputJsonBuilderBuffer(
         SCJbSetString(js, "pcap_filename", PcapFileGetFilename());
     }
 
+    if (!SCLogFileIsEnabled(file_ctx))
+        return;
     SCEveRunCallbacks(tv, p, f, js);
 
     SCJbClose(js);
@@ -1062,27 +1064,27 @@ void OutputJsonBuilderBuffer(
     LogFileWrite(file_ctx, *buffer);
 }
 
-static inline enum LogFileType FileTypeFromConf(const char *typestr)
+/**
+ * \brief Resolve the built-in EVE file type without initializing the destination.
+ * \param setting Receives the selected configuration node, or NULL for the default.
+ */
+enum LogFileType SCOutputJsonResolveFileType(const SCConfNode *conf, const SCConfNode **setting)
 {
-    enum LogFileType log_filetype = LOGFILE_TYPE_NOTSET;
-
-    if (typestr == NULL) {
-        log_filetype = LOGFILE_TYPE_FILE;
-    } else if (strcmp(typestr, "file") == 0 || strcmp(typestr, "regular") == 0) {
-        log_filetype = LOGFILE_TYPE_FILE;
-    } else if (strcmp(typestr, "unix_dgram") == 0) {
-        log_filetype = LOGFILE_TYPE_UNIX_DGRAM;
-    } else if (strcmp(typestr, "unix_stream") == 0) {
-        log_filetype = LOGFILE_TYPE_UNIX_STREAM;
-    } else if (strcmp(typestr, "redis") == 0) {
-#ifdef HAVE_LIBHIREDIS
-        log_filetype = LOGFILE_TYPE_REDIS;
-#else
-        FatalError("redis JSON output option is not compiled");
-#endif
-    }
-    SCLogDebug("type %s, file type value %d", typestr, log_filetype);
-    return log_filetype;
+    *setting = SCConfNodeLookupChild(conf, "filetype");
+    /* Ordinary outputs historically fall back on a null value too. Keep
+     * malformed explicit settings visible to reload validation. */
+    if (*setting == NULL || ((*setting)->val == NULL && SCOutputReloadDisabled(conf)))
+        *setting = SCConfNodeLookupChild(conf, "type");
+    const char *name = *setting ? (*setting)->val : NULL;
+    if (!name || strcmp(name, "file") == 0 || strcmp(name, "regular") == 0)
+        return LOGFILE_TYPE_FILE;
+    if (strcmp(name, "unix_dgram") == 0)
+        return LOGFILE_TYPE_UNIX_DGRAM;
+    if (strcmp(name, "unix_stream") == 0)
+        return LOGFILE_TYPE_UNIX_STREAM;
+    if (strcmp(name, "redis") == 0)
+        return LOGFILE_TYPE_REDIS;
+    return LOGFILE_TYPE_NOTSET;
 }
 
 static int LogFileTypePrepare(
@@ -1189,20 +1191,17 @@ OutputInitResult OutputJsonInitCtx(SCConfNode *conf)
     output_ctx->DeInit = OutputJsonDeInitCtx;
 
     if (conf) {
-        const char *output_s = SCConfNodeLookupChildValue(conf, "filetype");
-        // Backwards compatibility
-        if (output_s == NULL) {
-            output_s = SCConfNodeLookupChildValue(conf, "type");
-        }
-
-        enum LogFileType log_filetype = FileTypeFromConf(output_s);
+        const SCConfNode *setting;
+        enum LogFileType log_filetype = SCOutputJsonResolveFileType(conf, &setting);
+#ifndef HAVE_LIBHIREDIS
+        if (log_filetype == LOGFILE_TYPE_REDIS)
+            FatalError("redis JSON output option is not compiled");
+#endif
         if (log_filetype == LOGFILE_TYPE_NOTSET) {
-            SCEveFileType *filetype = SCEveFindFileType(output_s);
-            if (filetype != NULL) {
-                log_filetype = LOGFILE_TYPE_FILETYPE;
-                json_ctx->filetype = filetype;
-            } else
-                FatalError("Invalid JSON output option: %s", output_s);
+            json_ctx->filetype = SCEveFindFileType(setting->val);
+            if (json_ctx->filetype == NULL)
+                FatalError("Invalid JSON output option: %s", setting->val);
+            log_filetype = LOGFILE_TYPE_FILETYPE;
         }
 
         const SCConfNode *compress_ipv6 = SCConfNodeLookupChild(conf, "ipv6-compress");

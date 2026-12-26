@@ -942,6 +942,7 @@ static TmEcode UnixManagerListCommand(json_t *cmd,
     SCReturnInt(TM_ECODE_OK);
 }
 
+/** \brief Validate one instance ID and report the synchronous reload result. */
 static TmEcode UnixManagerReloadLogger(json_t *args, json_t *reply, void *data)
 {
     SCEnter();

@@ -99,7 +99,9 @@ outputs:
   # Extensible Event Format (nicknamed EVE) event log in JSON format
   - eve-log:
       enabled: yes
-      # Opt in to reload-loggers with a unique ID and an alert-only types list.
+      # To use reload-loggers, set a unique ID and enable only supported types
+      # (alert, ftp, http, rdp, ssh, flow, stream). Omit sensor-id and leave
+      # ethernet disabled. Use a non-threaded regular file in append mode.
       #id: audit
       #reload: yes
       filetype: regular #regular|syslog|unix_dgram|unix_stream|redis

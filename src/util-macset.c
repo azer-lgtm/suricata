@@ -33,6 +33,8 @@
 #include "util-macset.h"
 #include "util-unittest-helper.h"
 #include "conf.h"
+#include "output.h"
+#include "runmodes.h"
 
 typedef uint8_t MacAddr[6];
 typedef enum {
@@ -57,30 +59,27 @@ struct MacSet_ {
 
 SCFlowStorageId g_macset_storage_id = { .id = -1 };
 
+/** \brief Only ordinary enabled EVE outputs can request global MAC tracking.
+ * Storage registration precedes output validation, so reject malformed reload options here.
+ */
+static bool EveNeedsMacStorage(const SCConfNode *conf)
+{
+    return SCOutputReloadDisabled(conf) && SCOutputOptionIsTrue(conf, "enabled") &&
+           SCOutputOptionIsTrue(conf, "ethernet");
+}
+
 void MacSetRegisterFlowStorage(void)
 {
     SCConfNode *root = SCConfGetNode("outputs");
-    SCConfNode *node = NULL;
-    /* we only need to register if at least one enabled 'eve-log' output
-       has the ethernet setting enabled */
-    if (root != NULL) {
-        TAILQ_FOREACH (node, &root->head, next) {
-            if (node->val && strcmp(node->val, "eve-log") == 0) {
-                /* Reloadable EVE instances cannot enable global MAC tracking.
-                 * Output validation runs after storage registration. */
-                if (SCConfNodeChildValueIsTrue(node->head.tqh_first, "reload"))
-                    continue;
-                const char *enabled = SCConfNodeLookupChildValue(node->head.tqh_first, "enabled");
-                if (enabled != NULL && SCConfValIsTrue(enabled)) {
-                    const char *ethernet =
-                            SCConfNodeLookupChildValue(node->head.tqh_first, "ethernet");
-                    if (ethernet != NULL && SCConfValIsTrue(ethernet)) {
-                        g_macset_storage_id =
-                                SCFlowStorageRegister("macset", (void (*)(void *))MacSetFree);
-                        return;
-                    }
-                }
-            }
+    if (root == NULL)
+        return;
+
+    SCConfNode *node;
+    TAILQ_FOREACH (node, &root->head, next) {
+        const SCConfNode *eve = SCConfNodeLookupChild(node, "eve-log");
+        if (eve && EveNeedsMacStorage(eve) && !SCRunModeOutputHasReloadConflict(root, eve)) {
+            g_macset_storage_id = SCFlowStorageRegister("macset", (void (*)(void *))MacSetFree);
+            return;
         }
     }
 }
@@ -341,6 +340,28 @@ static int CheckTest1Membership(uint8_t *addr, MacSetSide side, void *data)
     return 0;
 }
 
+/** \brief A skipped output must not enable storage for every flow. */
+static int MacSetReloadTest(void)
+{
+    SCConfNode conf = { 0 };
+    char enabled_key[] = "enabled", ethernet_key[] = "ethernet", reload_key[] = "reload";
+    char yes[] = "yes", no[] = "no", invalid[] = "typo";
+    SCConfNode enabled = { .name = enabled_key, .val = yes };
+    SCConfNode ethernet = { .name = ethernet_key, .val = yes };
+    SCConfNode reload = { .name = reload_key, .val = invalid };
+    TAILQ_INIT(&conf.head);
+    TAILQ_INSERT_TAIL(&conf.head, &enabled, next);
+    TAILQ_INSERT_TAIL(&conf.head, &ethernet, next);
+    FAIL_IF_NOT(EveNeedsMacStorage(&conf));
+    TAILQ_INSERT_TAIL(&conf.head, &reload, next);
+    FAIL_IF(EveNeedsMacStorage(&conf));
+    reload.val = yes;
+    FAIL_IF(EveNeedsMacStorage(&conf));
+    reload.val = no;
+    FAIL_IF_NOT(EveNeedsMacStorage(&conf));
+    PASS;
+}
+
 static int MacSetTest01(void)
 {
     MacSet *ms = NULL;
@@ -493,6 +514,7 @@ void MacSetRegisterTests(void)
 {
 
 #ifdef UNITTESTS
+    UtRegisterTest("MacSetReloadTest", MacSetReloadTest);
     UtRegisterTest("MacSetTest01", MacSetTest01);
     UtRegisterTest("MacSetTest02", MacSetTest02);
     UtRegisterTest("MacSetTest03", MacSetTest03);

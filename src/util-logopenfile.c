@@ -503,6 +503,33 @@ error_exit:
         return false;
 }
 
+/** \brief Open a regular append destination without waiting for a FIFO reader. */
+static FILE *OpenReloadableFile(const char *filename)
+{
+#ifdef OS_WIN32
+    return fopen(filename, "a");
+#else
+    int fd = open(filename, O_WRONLY | O_APPEND | O_CREAT | O_NONBLOCK | O_NOCTTY, 0666);
+    if (fd < 0)
+        return NULL;
+
+    struct stat st;
+    if (fstat(fd, &st) == 0) {
+        if (S_ISREG(st.st_mode)) {
+            FILE *fp = fdopen(fd, "a");
+            if (fp != NULL)
+                return fp;
+        } else {
+            errno = EINVAL;
+        }
+    }
+    const int error = errno;
+    close(fd);
+    errno = error;
+    return NULL;
+#endif
+}
+
 /** \brief open the indicated file, logging any errors
  *  \param path filesystem path to open
  *  \param append_setting open file with O_APPEND: "yes" or "no"
@@ -525,7 +552,9 @@ static FILE *SCLogOpenFileFp(LogFileCtx *log_ctx, const char *path, const char *
         return NULL;
     }
 
-    if (SCConfValIsTrue(append_setting)) {
+    if (log_ctx->reloadable) {
+        ret = OpenReloadableFile(filename);
+    } else if (SCConfValIsTrue(append_setting)) {
         ret = fopen(filename, "a");
     } else {
         ret = fopen(filename, "w");
@@ -1462,14 +1491,12 @@ static int LogFileReloadFlushFailureTest(void)
             setvbuf(ctx.fp, buffer, _IOFBF, sizeof(buffer)) == 0 && fputc('x', ctx.fp) == 'x';
     FILE *fp = ctx.fp;
     const char *error = SCLogFileSetEnabled(&ctx, false);
-    const bool preserved = ctx.enabled && ctx.fp == fp;
-    if (preserved)
-        fclose(fp);
+    FAIL_IF_NOT(ctx.enabled && ctx.fp == fp);
+    fclose(fp);
     SCMutexDestroy(&ctx.fp_mutex);
 
     FAIL_IF_NOT(buffered);
     FAIL_IF_NULL(error);
-    FAIL_IF_NOT(preserved);
     PASS;
 }
 
