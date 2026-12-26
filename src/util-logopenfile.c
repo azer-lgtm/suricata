@@ -207,7 +207,11 @@ static void SCLogFileFlushNoLock(LogFileCtx *log_ctx)
 static void SCLogFileFlush(LogFileCtx *log_ctx)
 {
     OutputWriteLock(&log_ctx->fp_mutex);
-    SCLogFileFlushNoLock(log_ctx);
+    if (!log_ctx->reloadable || log_ctx->fp != NULL) {
+        SCLogDebug(
+                "%s: bytes-to-flush %" PRIu64, log_ctx->filename, log_ctx->bytes_since_last_flush);
+        SCLogFileFlushNoLock(log_ctx);
+    }
     SCMutexUnlock(&log_ctx->fp_mutex);
 }
 
@@ -287,6 +291,9 @@ static bool LogFileRotateUpdate(LogFileCtx *log_ctx, time_t now)
  */
 static bool HandleLogRotation(LogFileCtx *log_ctx)
 {
+    if (log_ctx->reloadable && !log_ctx->enabled)
+        return false;
+
     if (log_ctx->rotation_flag) {
         log_ctx->rotation_flag = 0;
         if (log_ctx->rotate_unit != LOGFILE_ROTATE_NONE) {
@@ -372,7 +379,8 @@ static int SCLogFileWrite(const char *buffer, int buffer_len, LogFileCtx *log_ct
     } else
 #endif
     {
-        ret = SCLogFileWriteNoLock(buffer, buffer_len, log_ctx);
+        if (!log_ctx->reloadable || log_ctx->enabled)
+            ret = SCLogFileWriteNoLock(buffer, buffer_len, log_ctx);
     }
 
     SCMutexUnlock(&log_ctx->fp_mutex);
@@ -498,12 +506,11 @@ error_exit:
 /** \brief open the indicated file, logging any errors
  *  \param path filesystem path to open
  *  \param append_setting open file with O_APPEND: "yes" or "no"
- *  \param mode permissions to set on file
+ *  \param log_ctx File context providing permissions and buffer settings
  *  \retval FILE* on success
  *  \retval NULL on error
  */
-static FILE *SCLogOpenFileFp(
-        const char *path, const char *append_setting, uint32_t mode, const uint32_t buffer_size)
+static FILE *SCLogOpenFileFp(LogFileCtx *log_ctx, const char *path, const char *append_setting)
 {
     FILE *ret = NULL;
 
@@ -528,26 +535,35 @@ static FILE *SCLogOpenFileFp(
         SCLogError("Error opening file: \"%s\": %s", filename, strerror(errno));
         goto error_exit;
     } else {
-        if (mode != 0) {
+        if (log_ctx->filemode != 0) {
 #ifdef OS_WIN32
-            int r = _chmod(filename, (mode_t)mode);
+            int r = _chmod(filename, (mode_t)log_ctx->filemode);
 #else
-            int r = fchmod(fileno(ret), (mode_t)mode);
+            int r = fchmod(fileno(ret), (mode_t)log_ctx->filemode);
 #endif
             if (r < 0) {
-                SCLogWarning("Could not chmod %s to %o: %s", filename, mode, strerror(errno));
+                SCLogWarning("Could not chmod %s to %o: %s", filename, log_ctx->filemode,
+                        strerror(errno));
             }
         }
     }
 
     /* Set buffering behavior */
-    if (buffer_size == 0) {
+    if (log_ctx->buffer_size == 0) {
         setbuf(ret, NULL);
         SCLogConfig("Setting output to %s non-buffered", filename);
     } else {
-        if (setvbuf(ret, NULL, _IOFBF, buffer_size) < 0)
-            FatalError("unable to set %s to buffered: %d", filename, buffer_size);
-        SCLogConfig("Setting output to %s buffered [limit %d bytes]", filename, buffer_size);
+        const int result = setvbuf(ret, NULL, _IOFBF, log_ctx->buffer_size);
+        if (result < 0 || (log_ctx->reloadable && result != 0)) {
+            if (!log_ctx->reloadable)
+                FatalError("unable to set %s to buffered: %d", filename, log_ctx->buffer_size);
+            SCLogError("unable to set %s to buffered: %d", filename, log_ctx->buffer_size);
+            fclose(ret);
+            ret = NULL;
+            goto error_exit;
+        }
+        SCLogConfig("Setting output to %s buffered [limit %d bytes]", filename,
+                log_ctx->buffer_size);
     }
 
 error_exit:
@@ -716,16 +732,20 @@ int SCConfLogOpenGeneric(
         log_ctx->is_regular = 1;
         log_ctx->buffer_size = buffer_size;
         if (!log_ctx->threaded) {
-            log_ctx->fp =
-                    SCLogOpenFileFp(log_path, append, log_ctx->filemode, log_ctx->buffer_size);
-            if (log_ctx->fp == NULL)
-                return -1; // Error already logged by Open...Fp routine
+            const bool enabled =
+                    !log_ctx->reloadable || SCConfNodeChildValueIsTrue(conf, "enabled");
+            if (enabled) {
+                log_ctx->fp = SCLogOpenFileFp(log_ctx, log_path, append);
+                if (log_ctx->fp == NULL)
+                    return -1; // Error already logged by Open...Fp routine
+            }
+            log_ctx->enabled = enabled;
         } else {
             if (!SCLogOpenThreadedFile(log_path, append, log_ctx)) {
                 return -1;
             }
         }
-        if (rotate) {
+        if (rotate && !log_ctx->reloadable) {
             OutputRegisterFileRotationFlag(&log_ctx->rotation_flag);
         }
         /* Register non-threaded regular files for heartbeat maintenance */
@@ -783,13 +803,80 @@ int SCConfLogReopen(LogFileCtx *log_ctx)
     /* Reopen the file. Append is forced in case the file was not
      * moved as part of a rotation process. */
     SCLogDebug("Reopening log file %s.", log_ctx->filename);
-    log_ctx->fp =
-            SCLogOpenFileFp(log_ctx->filename, "yes", log_ctx->filemode, log_ctx->buffer_size);
+    log_ctx->fp = SCLogOpenFileFp(log_ctx, log_ctx->filename, "yes");
     if (log_ctx->fp == NULL) {
         return -1; // Already logged by Open..Fp routine.
     }
 
     return 0;
+}
+
+/**
+ * \brief Check whether a reloadable log file is active.
+ * \param log_ctx File context whose state is checked.
+ * \retval true The logger is ordinary, or its enabled flag is set.
+ * \retval false The reloadable logger is dormant.
+ *
+ * The enabled flag is read while holding fp_mutex.
+ */
+bool SCLogFileIsEnabled(LogFileCtx *log_ctx)
+{
+    if (!log_ctx->reloadable)
+        return true;
+
+    OutputWriteLock(&log_ctx->fp_mutex);
+    const bool enabled = log_ctx->enabled;
+    SCMutexUnlock(&log_ctx->fp_mutex);
+    return enabled;
+}
+
+/**
+ * \brief Set the live state of a reloadable regular log file.
+ * \param log_ctx File context whose stream is opened or closed.
+ * \param enabled Requested live state.
+ * \retval NULL The transition completed, or the requested healthy state was already active.
+ * \retval non-NULL A static error description; the caller does not own it.
+ *
+ * The function owns streams stored in log_ctx. It opens a replacement before
+ * publishing it, and detaches a stream before closing it. The enabled flag
+ * and stream pointer are protected by fp_mutex for the complete transition.
+ */
+const char *SCLogFileSetEnabled(LogFileCtx *log_ctx, bool enabled)
+{
+    DEBUG_VALIDATE_BUG_ON(!log_ctx->reloadable);
+    const char *error = NULL;
+
+    OutputWriteLock(&log_ctx->fp_mutex);
+    if (enabled && log_ctx->fp == NULL) {
+        FILE *fp = SCLogOpenFileFp(log_ctx, log_ctx->filename, "yes");
+        if (fp == NULL) {
+            error = "cannot open startup destination in append mode. Check the engine log";
+        } else {
+            log_ctx->fp = fp;
+            log_ctx->enabled = true;
+            log_ctx->rotation_flag = 0;
+            log_ctx->bytes_since_last_flush = 0;
+            if (log_ctx->rotate_unit != LOGFILE_ROTATE_NONE)
+                LogFileRotateArm(log_ctx, time(NULL));
+        }
+    } else if (!enabled && log_ctx->enabled) {
+        FILE *fp = log_ctx->fp;
+        if (fp != NULL && SCFflushUnlocked(fp) != 0) {
+            SCLogError("Cannot flush %s: %s", log_ctx->filename, strerror(errno));
+            error = "cannot flush destination. Instance remains enabled";
+        } else {
+            log_ctx->fp = NULL;
+            log_ctx->enabled = false;
+            log_ctx->rotation_flag = 0;
+            log_ctx->bytes_since_last_flush = 0;
+            if (fp != NULL && fclose(fp) != 0) {
+                SCLogError("Cannot close %s: %s", log_ctx->filename, strerror(errno));
+                error = "cannot close destination. Instance is disabled";
+            }
+        }
+    }
+    SCMutexUnlock(&log_ctx->fp_mutex);
+    return error;
 }
 
 /** \brief LogFileNewCtx() Get a new LogFileCtx
@@ -965,7 +1052,7 @@ static bool LogFileNewThreadedCtx(LogFileCtx *parent_ctx, const char *log_path, 
         }
         SCLogDebug("%s: thread open -- using name %s [replaces %s] - thread %d [slot %d]",
                 t_thread_name, fname, log_path, entry->internal_thread_id, entry->slot_number);
-        thread->fp = SCLogOpenFileFp(fname, append, thread->filemode, parent_ctx->buffer_size);
+        thread->fp = SCLogOpenFileFp(thread, fname, append);
         if (thread->fp == NULL) {
             goto error;
         }
@@ -1087,7 +1174,6 @@ int LogFileFreeCtx(LogFileCtx *lf_ctx)
 
 void LogFileFlush(LogFileCtx *file_ctx)
 {
-    SCLogDebug("%s: bytes-to-flush %ld", file_ctx->filename, file_ctx->bytes_since_last_flush);
     file_ctx->Flush(file_ctx);
 }
 
@@ -1174,6 +1260,28 @@ void LogFileRotateAll(void)
         if (entry->ctx != NULL && entry->ctx->Rotate != NULL) {
             entry->ctx->Rotate(entry->ctx);
         }
+    }
+    SCMutexUnlock(&log_file_list_mutex);
+}
+
+/**
+ * \brief Request rotation for each active reloadable log file.
+ *
+ * The log file list lock protects context lifetime; each context's fp_mutex
+ * protects its enabled flag and rotation flag. Dormant contexts are left alone.
+ */
+void SCLogFileRequestReloadableRotation(void)
+{
+    SCMutexLock(&log_file_list_mutex);
+    LogFileEntry *entry;
+    TAILQ_FOREACH (entry, &log_file_list, entries) {
+        LogFileCtx *ctx = entry->ctx;
+        if (!ctx->reloadable)
+            continue;
+        OutputWriteLock(&ctx->fp_mutex);
+        if (ctx->enabled)
+            ctx->rotation_flag = 1;
+        SCMutexUnlock(&ctx->fp_mutex);
     }
     SCMutexUnlock(&log_file_list_mutex);
 }
@@ -1328,8 +1436,65 @@ static int LogFileRotateTest01(void)
 }
 #endif /* UNITTESTS && !OS_WIN32 */
 
+#if defined(UNITTESTS) && defined(__GLIBC__)
+static ssize_t LogFileReloadTestWrite(void *cookie, const char *buf, size_t len)
+{
+    errno = ENOSPC;
+    return -1;
+}
+
+static int LogFileReloadTestClose(void *cookie)
+{
+    errno = EIO;
+    return -1;
+}
+
+static int LogFileReloadFlushFailureTest(void)
+{
+    char filename[] = "flush-test";
+    LogFileCtx ctx = { .reloadable = true, .enabled = true, .filename = filename };
+    SCMutexInit(&ctx.fp_mutex, NULL);
+    ctx.fp = fopencookie(NULL, "w", (cookie_io_functions_t){ .write = LogFileReloadTestWrite });
+    FAIL_IF_NULL(ctx.fp);
+
+    char buffer[128];
+    const bool buffered =
+            setvbuf(ctx.fp, buffer, _IOFBF, sizeof(buffer)) == 0 && fputc('x', ctx.fp) == 'x';
+    FILE *fp = ctx.fp;
+    const char *error = SCLogFileSetEnabled(&ctx, false);
+    const bool preserved = ctx.enabled && ctx.fp == fp;
+    if (preserved)
+        fclose(fp);
+    SCMutexDestroy(&ctx.fp_mutex);
+
+    FAIL_IF_NOT(buffered);
+    FAIL_IF_NULL(error);
+    FAIL_IF_NOT(preserved);
+    PASS;
+}
+
+static int LogFileReloadCloseFailureTest(void)
+{
+    char filename[] = "close-test";
+    LogFileCtx ctx = { .reloadable = true, .enabled = true, .filename = filename };
+    SCMutexInit(&ctx.fp_mutex, NULL);
+    ctx.fp = fopencookie(NULL, "w", (cookie_io_functions_t){ .close = LogFileReloadTestClose });
+    FAIL_IF_NULL(ctx.fp);
+    const char *error = SCLogFileSetEnabled(&ctx, false);
+    SCMutexDestroy(&ctx.fp_mutex);
+
+    FAIL_IF_NULL(error);
+    FAIL_IF(ctx.enabled || ctx.fp != NULL);
+    PASS;
+}
+#endif
+
 void LogFileRegisterTests(void)
 {
+#if defined(UNITTESTS) && defined(__GLIBC__)
+    UtRegisterTest("LogFileReloadFlushFailureTest", LogFileReloadFlushFailureTest);
+    UtRegisterTest("LogFileReloadCloseFailureTest", LogFileReloadCloseFailureTest);
+#endif
 #if defined(UNITTESTS) && !defined(OS_WIN32)
     UtRegisterTest("LogFileRotateTest01", LogFileRotateTest01);
 #endif

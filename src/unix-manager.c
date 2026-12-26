@@ -27,6 +27,7 @@
 #include "detect-engine.h"
 #include "tm-threads.h"
 #include "runmodes.h"
+#include "suricata.h"
 #include "conf.h"
 #include "runmode-unix-socket.h"
 
@@ -941,6 +942,33 @@ static TmEcode UnixManagerListCommand(json_t *cmd,
     SCReturnInt(TM_ECODE_OK);
 }
 
+static TmEcode UnixManagerReloadLogger(json_t *args, json_t *reply, void *data)
+{
+    SCEnter();
+
+    const json_t *id_arg = json_object_get(args, "id");
+    const char *id = json_string_value(id_arg);
+    const char *error = NULL;
+
+    if (json_object_size(args) != 1 || id == NULL) {
+        error = "expected exactly one string argument named id";
+    } else if (json_string_length(id_arg) != strlen(id) || !SCRunModeLoggerIdValid(id)) {
+        error = "id must match [a-z][a-z0-9]{0,31}";
+    } else {
+        error = SCReloadLogger(id);
+    }
+
+    if (error != NULL) {
+        json_object_set_new(reply, "message",
+                id != NULL ? json_sprintf("reload-loggers %s: %s", id, error)
+                           : json_string(error));
+        SCReturnInt(TM_ECODE_FAILED);
+    }
+
+    json_object_set_new(reply, "message", json_string("done"));
+    SCReturnInt(TM_ECODE_OK);
+}
+
 static TmEcode UnixManagerReopenLogFiles(json_t *cmd, json_t *server_msg, void *data)
 {
     OutputNotifyFileRotation();
@@ -1113,6 +1141,10 @@ int UnixManagerInit(void)
     UnixManagerRegisterCommand("remove-hostbit", UnixSocketHostbitRemove, &command, UNIX_CMD_TAKE_ARGS);
     UnixManagerRegisterCommand("list-hostbit", UnixSocketHostbitList, &command, UNIX_CMD_TAKE_ARGS);
     UnixManagerRegisterCommand("reopen-log-files", UnixManagerReopenLogFiles, NULL, 0);
+    if (SCRunmodeGet() != RUNMODE_UNIX_SOCKET) {
+        UnixManagerRegisterCommand(
+                "reload-loggers", UnixManagerReloadLogger, NULL, UNIX_CMD_TAKE_ARGS);
+    }
     UnixManagerRegisterCommand("memcap-set", UnixSocketSetMemcap, &command, UNIX_CMD_TAKE_ARGS);
     UnixManagerRegisterCommand("memcap-show", UnixSocketShowMemcap, &command, UNIX_CMD_TAKE_ARGS);
     UnixManagerRegisterCommand("memcap-list", UnixSocketShowAllMemcap, NULL, 0);
@@ -1253,8 +1285,7 @@ void UnixManagerThreadSpawnNonRunmode(const bool unix_socket)
 /**
  * \brief Used to kill unix manager thread(s).
  *
- * \todo Kinda hackish since it uses the tv name to identify unix manager
- *       thread.  We need an all weather identification scheme.
+ * Wait for any in-flight command before the engine tears down its outputs.
  */
 void UnixSocketKillSocketThread(void)
 {
@@ -1267,7 +1298,7 @@ again:
     tv = tv_root[TVT_CMD];
 
     while (tv != NULL) {
-        if (strcasecmp(tv->name, "UnixManagerThread") == 0) {
+        if (tv->tm_slots != NULL && tv->tm_slots->tm_id == TMM_UNIXMANAGER) {
             /* If the thread dies during init it will have
              * THV_RUNNING_DONE set, so we can set the correct flag
              * and exit.

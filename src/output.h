@@ -78,12 +78,14 @@ typedef struct OutputModule_ {
     enum SCOutputStreamingType stream_type;
     int tc_log_progress;
     int ts_log_progress;
+    bool supports_reload;
 
     TAILQ_ENTRY(OutputModule_) entries;
 } OutputModule;
 
 /* struct for packet module and packet sub-module registration */
 typedef struct OutputPacketLoggerFunctions_ {
+    bool supports_reload;
     PacketLogger LogFunc;
     PacketLogCondition ConditionFunc;
     ThreadInitFunc ThreadInitFunc;
@@ -152,6 +154,7 @@ void OutputRegisterStatsSubModule(LoggerId id, const char *parent_name, const ch
         ThreadInitFunc ThreadInit, ThreadDeinitFunc ThreadDeinit);
 
 OutputModule *OutputGetModuleByConfName(const char *name);
+void OutputSetSupportsReload(const char *conf_name);
 void OutputDeregisterAll(void);
 
 int OutputDropLoggerEnable(void);
