@@ -640,4 +640,5 @@ void JsonHttpLogRegister (void)
     OutputRegisterTxSubModule(LOGGER_JSON_TX, "eve-log", "JsonHttpLog", "eve-log.http",
             OutputHttpLogInitSub, ALPROTO_HTTP1, JsonHttpLogger, JsonHttpLogThreadInit,
             JsonHttpLogThreadDeinit);
+    OutputSetSupportsReload("eve-log.http");
 }

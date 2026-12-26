@@ -51,6 +51,7 @@
 #include "ippair.h"
 #include "ippair-bit.h"
 #include "unix-manager.h"
+#include "util-logopenfile.h"
 
 #include "stream-tcp.h"
 
@@ -170,6 +171,7 @@ static void RegisterUnittests(void)
     AppLayerProtoDetectUnittestsRegister();
     SCConfRegisterTests();
     SCConfYamlRegisterTests();
+    LogFileRegisterTests();
     TmqhFlowRegisterTests();
     FlowRegisterTests();
     HostRegisterUnittests();

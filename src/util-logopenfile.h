@@ -157,6 +157,9 @@ typedef struct LogFileCtx_ {
     /* Flag set when file rotation notification is received. */
     int rotation_flag;
 
+    /* For reloadable files, enabled and fp are protected by fp_mutex. */
+    bool reloadable;
+    bool enabled;
     /* if set to true EVE will add a pcap file record */
     bool is_pcap_offline;
 
@@ -193,5 +196,10 @@ bool SCLogOpenThreadedFile(const char *log_path, const char *append, LogFileCtx 
 void LogFileRegisterForFlush(LogFileCtx *ctx);
 void LogFileUnregisterForFlush(LogFileCtx *ctx);
 void LogFileFlushAll(void);
+void SCLogFileRequestReloadableRotation(void);
+bool SCLogFileIsEnabled(LogFileCtx *file_ctx);
+const char *SCLogFileSetEnabled(LogFileCtx *file_ctx, bool enabled);
+
+void LogFileRegisterTests(void);
 
 #endif /* SURICATA_UTIL_LOGOPENFILE_H */

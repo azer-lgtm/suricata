@@ -98,6 +98,12 @@ impl<'a> CommandParser<'a> {
         }
         let args = &parts[1..];
 
+        if command == "reload-loggers" && !matches!(args, [id] if valid_logger_id(id)) {
+            return Err(CommandParseError::Other(
+                "Expected one id matching [a-z][a-z0-9]{0,31}".to_string(),
+            ));
+        }
+
         let mut json_args = HashMap::new();
 
         for (i, spec) in spec.iter().enumerate() {
@@ -157,10 +163,24 @@ pub struct Argument {
     pub _value: Option<serde_json::Value>,
 }
 
+fn valid_logger_id(id: &str) -> bool {
+    let mut bytes = id.bytes();
+    id.len() <= 32
+        && bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
 fn command_defs() -> Result<HashMap<String, Vec<Argument>>, serde_json::Error> {
     // As found in specs.py.
     #[rustfmt::skip]
     let defs = json!({
+        "reload-loggers": [
+            {
+                "name": "id",
+                "type": "string",
+                "required": true,
+            },
+        ],
 	"pcap-file": [
             {
 		"name": "filename",
@@ -452,4 +472,37 @@ fn command_defs() -> Result<HashMap<String, Vec<Argument>>, serde_json::Error> {
 	],
     });
     serde_json::from_value(defs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reload_loggers_requires_one_valid_id() {
+        let commands = Commands::new(vec!["reload-loggers".to_string()]);
+        let parser = CommandParser::new(&commands);
+        let longest_id = "a".repeat(32);
+        for id in ["a", &longest_id] {
+            assert_eq!(
+                parser.parse(&format!("reload-loggers {id}")).unwrap(),
+                json!({"command": "reload-loggers", "arguments": {"id": id}})
+            );
+        }
+        assert!(parser.parse("reload-loggers").is_err());
+        for id in [
+            "",
+            &"a".repeat(33),
+            "A",
+            "1a",
+            "a-b",
+            "a b",
+            "a ",
+            " a",
+            "a\tb",
+            "aé",
+        ] {
+            assert!(parser.parse(&format!("reload-loggers {id}")).is_err());
+        }
+    }
 }

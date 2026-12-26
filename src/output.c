@@ -248,6 +248,7 @@ void OutputRegisterPacketSubModule(LoggerId id, const char *parent_name, const c
     module->conf_name = conf_name;
     module->parent_name = parent_name;
     module->InitSubFunc = InitFunc;
+    module->supports_reload = output_logger_functions->supports_reload;
     module->PacketLogFunc = output_logger_functions->LogFunc;
     module->PacketConditionFunc = output_logger_functions->ConditionFunc;
     module->ThreadInit = output_logger_functions->ThreadInitFunc;
@@ -647,6 +648,17 @@ OutputModule *OutputGetModuleByConfName(const char *conf_name)
     return NULL;
 }
 
+void OutputSetSupportsReload(const char *conf_name)
+{
+    OutputModule *module;
+    /* A configuration name can register more than one module, as FTP does. */
+    TAILQ_FOREACH(module, &output_modules, entries) {
+        if (strcmp(module->conf_name, conf_name) == 0) {
+            module->supports_reload = true;
+        }
+    }
+}
+
 static EveJsonSimpleAppLayerLogger *simple_json_applayer_loggers;
 
 /**
@@ -737,6 +749,7 @@ void OutputNotifyFileRotation(void) {
         *(flag->flag) = 1;
     }
     SCMutexUnlock(&output_file_rotation_mutex);
+    SCLogFileRequestReloadableRotation();
 }
 
 /**
@@ -1101,6 +1114,7 @@ void OutputRegisterLoggers(void)
     OutputRegisterTxSubModuleWithCondition(LOGGER_JSON_TX, "eve-log", "JsonSshLog", "eve-log.ssh",
             OutputJsonLogInitSub, ALPROTO_SSH, JsonGenericDirFlowLogger, SSHTxLogCondition,
             JsonLogThreadInit, JsonLogThreadDeinit);
+    OutputSetSupportsReload("eve-log.ssh");
     /* pcap log */
     PcapLogRegister();
     /* file log */
@@ -1148,6 +1162,7 @@ void OutputRegisterLoggers(void)
     OutputRegisterTxSubModule(LOGGER_JSON_TX, "eve-log", "JsonFTPLog", "eve-log.ftp",
             OutputJsonLogInitSub, ALPROTO_FTPDATA, JsonGenericDirFlowLogger, JsonLogThreadInit,
             JsonLogThreadDeinit);
+    OutputSetSupportsReload("eve-log.ftp");
     SCLogDebug("FTP JSON logger registered.");
 
     /* SMB JSON logger. */
@@ -1213,6 +1228,7 @@ void OutputRegisterLoggers(void)
     OutputRegisterTxSubModule(LOGGER_JSON_TX, "eve-log", "JsonRdpLog", "eve-log.rdp",
             OutputJsonLogInitSub, ALPROTO_RDP, JsonGenericDirPacketLogger, JsonLogThreadInit,
             JsonLogThreadDeinit);
+    OutputSetSupportsReload("eve-log.rdp");
     SCLogDebug("rdp json logger registered.");
     /* DCERPC JSON logger. */
     JsonDCERPCLogRegister();

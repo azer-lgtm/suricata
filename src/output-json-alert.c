@@ -871,7 +871,8 @@ static int JsonAlertLogger(ThreadVars *tv, void *thread_data, const Packet *p)
 
 static bool JsonAlertLogCondition(ThreadVars *tv, void *thread_data, const Packet *p)
 {
-    return (p->alerts.cnt || (p->flags & PKT_HAS_TAG));
+    JsonAlertLogThread *aft = thread_data;
+    return (p->alerts.cnt || (p->flags & PKT_HAS_TAG)) && SCLogFileIsEnabled(aft->ctx->file_ctx);
 }
 
 static TmEcode JsonAlertLogThreadInit(ThreadVars *t, const void *initdata, void **data)
@@ -1103,6 +1104,7 @@ error:
 void JsonAlertLogRegister (void)
 {
     OutputPacketLoggerFunctions output_logger_functions = {
+        .supports_reload = true,
         .LogFunc = JsonAlertLogger,
         .ConditionFunc = JsonAlertLogCondition,
         .ThreadInitFunc = JsonAlertLogThreadInit,
