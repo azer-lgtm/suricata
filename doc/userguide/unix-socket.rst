@@ -53,6 +53,7 @@ The set of existing commands is the following:
 * conf-get: get configuration item (see example below)
 * dump-counters: dump Suricata's performance counters
 * reopen-log-files: reopen log files (to be run after external log rotation)
+* reload-loggers: apply the enabled setting for one opted-in EVE output
 * ruleset-reload-rules: reload ruleset and wait for completion
 * ruleset-reload-nonblocking: reload ruleset and proceed without waiting
 * ruleset-reload-time: return time of last reload
@@ -110,6 +111,56 @@ You need to quote commands with more than one argument:
   {'message': {'pkts': 5110429, 'drop': 0, 'invalid-checksums': 0}, 'return': 'OK'}
   root@debian64:~#
 
+
+Reloading an EVE output
+-----------------------
+
+Set a unique ``id`` and ``reload: yes`` on a top-level ``eve-log`` output
+before starting Suricata. IDs are case-sensitive and use 1 to 32 ASCII
+characters. Start with a lowercase letter and use only lowercase letters
+and digits after it.
+
+.. code-block:: yaml
+
+   outputs:
+     - eve-log:
+         id: audit
+         reload: yes
+         enabled: no
+         filename: audit.json
+         types:
+           - alert
+
+Reload requires a regular, non-threaded file in append mode. The settings
+default to ``filetype: regular``, ``threaded: no`` and ``append: yes``.
+``filetype`` accepts ``file`` and ``regular``. If omitted, the legacy
+``type`` setting can select the file type. Every enabled event type in
+the output must support reload. Currently, ``alert`` is the supported
+event type. Omit the per-output ``sensor-id`` setting for reloadable
+outputs.
+
+To start or stop writing, edit ``enabled`` in the startup YAML and run::
+
+  suricatasc -c "reload-loggers audit"
+
+The command reads the file again, finds the output by ID and applies
+``enabled`` to that whole output. A startup ``--set`` override for
+``enabled`` keeps precedence even if you reorder the YAML entries.
+Restart Suricata to apply other edits, including filename, event types,
+or reload eligibility. Other outputs continue logging during the change.
+
+The command replies after the requested operation completes. Enabling
+opens the startup destination in append mode. Disabling flushes and
+closes it. A dormant output does not create its destination until
+enabled. Repeating a request for a healthy state succeeds without
+reopening the file. An open failure returns an error. Once you fix
+the destination, repeat the enable request, including after a failed
+rotation. A flush failure leaves the output enabled. A close failure
+leaves it disabled and returns an error.
+
+Use ``reopen-log-files`` after external rotation to request that active
+logs reopen. It acknowledges the rotation request immediately. Use
+``reload-loggers`` for a synchronous state change on one output.
 
 PCAP processing mode
 --------------------

@@ -99,6 +99,9 @@ outputs:
   # Extensible Event Format (nicknamed EVE) event log in JSON format
   - eve-log:
       enabled: yes
+      # Opt in to reload-loggers with a unique ID and an alert-only types list.
+      #id: audit
+      #reload: yes
       filetype: regular #regular|syslog|unix_dgram|unix_stream|redis
       filename: eve.json
       # Enable for multi-threaded eve.json output; output files are amended with

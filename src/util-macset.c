@@ -66,6 +66,10 @@ void MacSetRegisterFlowStorage(void)
     if (root != NULL) {
         TAILQ_FOREACH (node, &root->head, next) {
             if (node->val && strcmp(node->val, "eve-log") == 0) {
+                /* Reloadable EVE instances cannot enable global MAC tracking.
+                 * Output validation runs after storage registration. */
+                if (SCConfNodeChildValueIsTrue(node->head.tqh_first, "reload"))
+                    continue;
                 const char *enabled = SCConfNodeLookupChildValue(node->head.tqh_first, "enabled");
                 if (enabled != NULL && SCConfValIsTrue(enabled)) {
                     const char *ethernet =

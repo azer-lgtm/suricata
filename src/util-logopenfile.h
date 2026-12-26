@@ -171,6 +171,10 @@ typedef struct LogFileCtx_ {
     /* Flag set when file rotation notification is received. */
     int rotation_flag;
 
+    /* For reloadable files, enabled and fp are protected by fp_mutex. */
+    bool reloadable;
+    bool enabled;
+
     /* JSON flags */
     size_t json_flags; /* passed to json_dump_callback() */
 
@@ -208,6 +212,9 @@ void LogFileRegister(LogFileCtx *ctx);
 void LogFileUnregister(LogFileCtx *ctx);
 void LogFileFlushAll(void);
 void LogFileRotateAll(void);
+void SCLogFileRequestReloadableRotation(void);
+bool SCLogFileIsEnabled(LogFileCtx *file_ctx);
+const char *SCLogFileSetEnabled(LogFileCtx *file_ctx, bool enabled);
 
 void LogFileRegisterTests(void);
 

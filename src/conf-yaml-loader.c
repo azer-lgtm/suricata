@@ -374,7 +374,18 @@ static int ConfYamlParse(
                     } else if (!node->final && value != NULL) {
                         if (node->val != NULL)
                             SCFree(node->val);
-                        node->val = SCStrdup(value);
+                        /* A YAML escape can embed NUL. Keep invalid EVE scalars
+                         * invalid for output validation instead of accepting a prefix. */
+                        if (unlikely(memchr(value, '\0', event.data.scalar.length) != NULL) &&
+                                parent->name && strcmp(parent->name, "eve-log") == 0 &&
+                                (strcmp(node->name, "id") == 0 ||
+                                        strcmp(node->name, "enabled") == 0 ||
+                                        strcmp(node->name, "reload") == 0 ||
+                                        strcmp(node->name, "filename") == 0)) {
+                            node->val = SCStrdup("");
+                        } else {
+                            node->val = SCStrdup(value);
+                        }
                     }
                     state = CONF_KEY;
                 }
@@ -475,23 +486,21 @@ static int ConfYamlParse(
 }
 
 /**
- * \brief Load configuration from a YAML file.
+ * \brief Load configuration from a YAML file into the supplied tree.
  *
- * This function will load a configuration file.  On failure -1 will
- * be returned and it is suggested that the program then exit.  Any
- * errors while loading the configuration file will have already been
- * logged.
+ * Errors while loading the configuration are logged. On failure the
+ * supplied tree may be partially populated. The caller retains ownership.
  *
  * \param filename Filename of configuration file to load.
+ * \param root Configuration node into which to load the file.
  *
  * \retval 0 on success, -1 on failure.
  */
-int SCConfYamlLoadFile(const char *filename)
+int SCConfYamlLoadFileInto(const char *filename, SCConfNode *root)
 {
     FILE *infile;
     yaml_parser_t parser;
     int ret;
-    SCConfNode *root = SCConfGetRootNode();
 
     if (yaml_parser_initialize(&parser) != 1) {
         SCLogError("failed to initialize yaml parser.");
@@ -527,6 +536,16 @@ int SCConfYamlLoadFile(const char *filename)
     fclose(infile);
 
     return ret;
+}
+
+/**
+ * \brief Load a YAML file into the global configuration tree.
+ * \param filename Path to the configuration file.
+ * \return 0 on success or -1 on failure. Errors are logged.
+ */
+int SCConfYamlLoadFile(const char *filename)
+{
+    return SCConfYamlLoadFileInto(filename, SCConfGetRootNode());
 }
 
 /**

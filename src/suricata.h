@@ -232,6 +232,7 @@ void SuricataMainLoop(void);
 void SuricataShutdown(void);
 int InitGlobal(void);
 void GlobalsDestroy(void);
+const char *SCReloadLogger(const char *id);
 int PostConfLoadedSetup(SCInstance *suri);
 void PostConfLoadedDetectSetup(SCInstance *suri);
 int SCFinalizeRunMode(int argc);

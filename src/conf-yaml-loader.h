@@ -26,6 +26,7 @@
 
 #include "conf.h"
 
+int SCConfYamlLoadFileInto(const char *filename, SCConfNode *root);
 int SCConfYamlLoadFile(const char *);
 int SCConfYamlLoadString(const char *, size_t);
 int SCConfYamlLoadFileWithPrefix(const char *filename, const char *prefix);

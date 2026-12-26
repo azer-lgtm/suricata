@@ -227,6 +227,15 @@ bool g_stats_eps_per_app_proto_errors = false;
 /** Suricata instance */
 SCInstance suricata;
 
+/**
+ * \brief Reload the enabled state of a validated logger ID using startup paths.
+ * \return NULL on success or a static error string on failure.
+ */
+const char *SCReloadLogger(const char *id)
+{
+    return SCRunModeReloadLogger(id, suricata.conf_filename, suricata.additional_configs);
+}
+
 int SuriHasSigFile(void)
 {
     return (suricata.sig_file != NULL);

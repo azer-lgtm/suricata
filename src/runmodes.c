@@ -28,6 +28,7 @@
 #include "util-debug.h"
 #include "util-affinity.h"
 #include "conf.h"
+#include "conf-yaml-loader.h"
 #include "log-maintenance.h"
 #include "runmodes.h"
 #include "runmode-af-packet.h"
@@ -48,6 +49,7 @@
 #include "util-plugin.h"
 
 #include "output.h"
+#include "output-json.h"
 
 #include "tmqh-flow.h"
 #include "flow-manager.h"
@@ -101,6 +103,8 @@ static char *active_runmode;
 typedef struct OutputFreeList_ {
     OutputModule *output_module;
     OutputCtx *output_ctx;
+    const char *reload_id;
+    const SCConfNode *enabled_override;
 
     TAILQ_ENTRY(OutputFreeList_) entries;
 } OutputFreeList;
@@ -592,14 +596,15 @@ void RunModeShutDown(void)
 /** \internal
  *  \brief add Sub RunModeOutput to list for Submodule so we can free
  *         the output ctx at shutdown and unix socket reload */
-static void AddOutputToFreeList(OutputModule *module, OutputCtx *output_ctx)
+static OutputFreeList *AddOutputToFreeList(OutputModule *module, OutputCtx *output_ctx)
 {
     OutputFreeList *fl_output = SCCalloc(1, sizeof(OutputFreeList));
     if (unlikely(fl_output == NULL))
-        return;
+        return NULL;
     fl_output->output_module = module;
     fl_output->output_ctx = output_ctx;
     TAILQ_INSERT_TAIL(&output_free_list, fl_output, entries);
+    return fl_output;
 }
 
 /** \brief Turn output into thread module */
@@ -662,6 +667,18 @@ static void SetupOutput(
     }
 }
 
+static bool EveTypeEnabled(const SCConfNode *type, SCConfNode **config)
+{
+    *config = SCConfNodeLookupChild(type, type->val);
+    const char *enabled = SCConfNodeLookupChildValue(*config, "enabled");
+    return enabled == NULL || SCConfValIsTrue(enabled);
+}
+
+static void EveModuleName(const char *type, char *name, size_t size)
+{
+    snprintf(name, size, "eve-log.%s", strcmp(type, "ikev2") == 0 ? "ike" : type);
+}
+
 static void RunModeInitializeEveOutput(
         SCConfNode *conf, OutputCtx *parent_ctx, LoggerId *logger_bits)
 {
@@ -679,22 +696,15 @@ static void RunModeInitializeEveOutput(
         int sub_count = 0;
         char subname[256];
 
-        if (strcmp(type->val, "ikev2") == 0) {
+        if (strcmp(type->val, "ikev2") == 0)
             SCLogWarning("eve module 'ikev2' has been replaced by 'ike'");
-            strlcpy(subname, "eve-log.ike", sizeof(subname));
-        } else {
-            snprintf(subname, sizeof(subname), "eve-log.%s", type->val);
-        }
+        EveModuleName(type->val, subname, sizeof(subname));
 
         SCLogConfig("enabling 'eve-log' module '%s'", type->val);
 
-        SCConfNode *sub_output_config = SCConfNodeLookupChild(type, type->val);
-        if (sub_output_config != NULL) {
-            const char *enabled = SCConfNodeLookupChildValue(sub_output_config, "enabled");
-            if (enabled != NULL && !SCConfValIsTrue(enabled)) {
-                continue;
-            }
-        }
+        SCConfNode *sub_output_config;
+        if (!EveTypeEnabled(type, &sub_output_config))
+            continue;
 
         /* Now setup all registers logger of this name. */
         OutputModule *sub_module;
@@ -764,6 +774,215 @@ static void RunModeInitializeLuaOutput(
     }
 }
 
+/** \brief Check the ASCII grammar and length of a reloadable output ID. */
+bool SCRunModeLoggerIdValid(const char *id)
+{
+    if (id == NULL || id[0] < 'a' || id[0] > 'z')
+        return false;
+
+    for (int i = 1; id[i] != '\0'; i++) {
+        const char c = id[i];
+        if (i >= 32 || !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')))
+            return false;
+    }
+    return true;
+}
+
+static bool ValidOutputBool(const SCConfNode *node)
+{
+    return node && !node->is_seq && !SCConfNodeHasChildren(node) && node->val &&
+           (SCConfValIsTrue(node->val) || SCConfValIsFalse(node->val));
+}
+
+static bool OptionalOutputBool(const SCConfNode *conf, const char *key)
+{
+    const SCConfNode *node = SCConfNodeLookupChild(conf, key);
+    return node == NULL || ValidOutputBool(node);
+}
+
+static bool IsSingleOutputMapping(const SCConfNode *parent, const SCConfNode *config)
+{
+    return config && config == TAILQ_FIRST(&parent->head) && TAILQ_NEXT(config, next) == NULL &&
+           !config->is_seq && config->val == NULL;
+}
+
+static bool ValidateEveTypes(const SCConfNode *conf, const char *id)
+{
+    const SCConfNode *types = SCConfNodeLookupChild(conf, "types");
+    if (types && !types->is_seq) {
+        FatalErrorOnInit("eve-log: types must be a sequence");
+        return false;
+    }
+
+    bool usable = false;
+    const SCConfNode *type;
+    if (types) {
+        TAILQ_FOREACH (type, &types->head, next) {
+            if (type->val == NULL || type->val[0] == '\0') {
+                FatalErrorOnInit("eve-log: missing event type name");
+                return false;
+            }
+            SCConfNode *config;
+            const bool enabled = EveTypeEnabled(type, &config);
+            if ((SCConfNodeHasChildren(type) &&
+                        !IsSingleOutputMapping(type, config)) ||
+                    !OptionalOutputBool(config, "enabled")) {
+                FatalErrorOnInit("eve-log: invalid configuration for event type %s", type->val);
+                return false;
+            }
+            if (id == NULL || !enabled)
+                continue;
+
+            char name[256];
+            EveModuleName(type->val, name, sizeof(name));
+            bool found = false;
+            const OutputModule *module;
+            TAILQ_FOREACH (module, &output_modules, entries) {
+                if (strcmp(module->conf_name, name) != 0)
+                    continue;
+                if (!module->supports_reload) {
+                    FatalErrorOnInit(
+                            "eve-log %s: event type %s does not support reload", id, type->val);
+                    return false;
+                }
+                found = true;
+            }
+            if (!found) {
+                FatalErrorOnInit("eve-log %s: unknown event type %s", id, type->val);
+                return false;
+            }
+            usable = true;
+        }
+    }
+
+    if (id != NULL && !usable) {
+        FatalErrorOnInit("eve-log %s: reload requires an enabled event type", id);
+        return false;
+    }
+    return true;
+}
+
+static bool HasDuplicateOutputId(
+        const SCConfNode *outputs, const SCConfNode *conf, const char *id)
+{
+    const SCConfNode *entry;
+    TAILQ_FOREACH (entry, &outputs->head, next) {
+        if (entry->val == NULL)
+            continue;
+        const SCConfNode *other = SCConfNodeLookupChild(entry, entry->val);
+        if (other == NULL || other == conf)
+            continue;
+        const char *other_id = SCConfNodeLookupChildValue(other, "id");
+        if (other_id && strcmp(other_id, id) == 0)
+            return true;
+    }
+    return false;
+}
+
+static bool ValidateReloadableOutput(
+        const SCConfNode *conf, const char *name, const char *id)
+{
+    const SCConfNode *id_node = SCConfNodeLookupChild(conf, "id");
+    if (!SCRunModeLoggerIdValid(id) || id_node->is_seq || SCConfNodeHasChildren(id_node)) {
+        FatalErrorOnInit("%s: reload requires an id matching [a-z][a-z0-9]{0,31}", name);
+        return false;
+    }
+    if (strcmp(name, "eve-log") != 0) {
+        FatalErrorOnInit("%s %s: reload is supported only for eve-log", name, id);
+        return false;
+    }
+
+    const SCConfNode *filetype = SCConfNodeLookupChild(conf, "filetype");
+    if (filetype == NULL)
+        filetype = SCConfNodeLookupChild(conf, "type");
+    if ((filetype &&
+                (filetype->val == NULL || filetype->is_seq || SCConfNodeHasChildren(filetype) ||
+                        (strcmp(filetype->val, "file") != 0 &&
+                                strcmp(filetype->val, "regular") != 0))) ||
+            SCConfNodeChildValueIsTrue(conf, "threaded") ||
+            SCConfNodeChildValueIsFalse(conf, "append")) {
+        FatalErrorOnInit(
+                "eve-log %s: reload requires a non-threaded regular file in append mode", id);
+        return false;
+    }
+    if (!OptionalOutputBool(conf, "ethernet") || SCConfNodeChildValueIsTrue(conf, "ethernet")) {
+        FatalErrorOnInit("eve-log %s: ethernet must be disabled for reload", id);
+        return false;
+    }
+    if (SCConfNodeLookupChild(conf, "sensor-id") != NULL) {
+        FatalErrorOnInit("eve-log %s: sensor-id is incompatible with reload", id);
+        return false;
+    }
+    return ValidateEveTypes(conf, id);
+}
+
+/**
+ * \brief Apply one EVE enabled setting from a private copy of the startup YAML.
+ * \param id Validated startup ID.
+ * \param filename Main configuration path.
+ * \param includes Optional NULL-terminated list of additional configuration paths.
+ * \return NULL on success or a static error string on failure.
+ */
+const char *SCRunModeReloadLogger(const char *id, const char *filename, const char **includes)
+{
+    /* The socket manager serializes commands and is stopped before output teardown. */
+    const OutputFreeList *output;
+    TAILQ_FOREACH (output, &output_free_list, entries) {
+        if (output->reload_id && strcmp(output->reload_id, id) == 0)
+            break;
+    }
+    if (output == NULL)
+        return "no reloadable instance with this startup ID";
+    if (filename == NULL)
+        return "no startup YAML configuration";
+
+    SCConfNode *root = SCConfNodeNew();
+    if (root == NULL)
+        return "cannot allocate reload configuration";
+
+    const char *error = "cannot load startup YAML. Check the engine log";
+    if (SCConfYamlLoadFileInto(filename, root) != 0)
+        goto done;
+    for (const char **path = includes; path != NULL && *path != NULL; path++)
+        SCConfYamlHandleInclude(root, *path);
+
+    const SCConfNode *match = NULL;
+    const SCConfNode *outputs = SCConfNodeLookupChild(root, "outputs");
+    if (outputs) {
+        const SCConfNode *entry;
+        TAILQ_FOREACH (entry, &outputs->head, next) {
+            const SCConfNode *eve = SCConfNodeLookupChild(entry, "eve-log");
+            const char *entry_id = SCConfNodeLookupChildValue(eve, "id");
+            if (entry_id && strcmp(entry_id, id) == 0) {
+                if (match != NULL) {
+                    error = "multiple EVE entries match this ID in YAML";
+                    goto done;
+                }
+                match = eve;
+            }
+        }
+    }
+    if (match == NULL) {
+        error = "no EVE entry matches this ID in YAML";
+        goto done;
+    }
+
+    const SCConfNode *enabled = SCConfNodeLookupChild(match, "enabled");
+    if (!ValidOutputBool(enabled)) {
+        error = "the matching EVE entry needs a valid enabled boolean";
+        goto done;
+    }
+    if (output->enabled_override)
+        enabled = output->enabled_override;
+
+    OutputJsonCtx *eve = output->output_ctx->data;
+    error = SCLogFileSetEnabled(eve->file_ctx, SCConfValIsTrue(enabled->val));
+
+done:
+    SCConfNodeFree(root);
+    return error;
+}
+
 extern bool g_file_logger_enabled;
 extern bool g_filedata_logger_enabled;
 
@@ -779,7 +998,6 @@ void RunModeInitializeOutputs(void)
     }
 
     SCConfNode *output, *output_config;
-    const char *enabled;
     char tls_log_enabled = 0;
     char tls_store_present = 0;
 
@@ -790,16 +1008,45 @@ void RunModeInitializeOutputs(void)
 
         output_config = SCConfNodeLookupChild(output, output->val);
         if (output_config == NULL) {
-            /* Shouldn't happen. */
-            FatalError("Failed to lookup configuration child node: %s", output->val);
+            FatalError("Failed to lookup configuration child node at outputs.%s", output->name);
         }
 
         if (strcmp(output->val, "tls-store") == 0) {
             tls_store_present = 1;
         }
 
-        enabled = SCConfNodeLookupChildValue(output_config, "enabled");
-        if (enabled == NULL || !SCConfValIsTrue(enabled)) {
+        const bool enabled = SCConfNodeChildValueIsTrue(output_config, "enabled");
+        const bool reload = SCConfNodeChildValueIsTrue(output_config, "reload");
+        const bool eve = strcmp(output->val, "eve-log") == 0;
+        const char *id = reload ? SCConfNodeLookupChildValue(output_config, "id") : NULL;
+        if (!OptionalOutputBool(output_config, "reload") ||
+                ((!enabled || reload) &&
+                        (!IsSingleOutputMapping(output, output_config) ||
+                                !OptionalOutputBool(output_config, "enabled") ||
+                                !OptionalOutputBool(output_config, "append") ||
+                                !OptionalOutputBool(output_config, "threaded")))) {
+            FatalErrorOnInit("Invalid output structure or boolean value for %s (id: %s)",
+                    output->val, id ? id : "unset");
+            continue;
+        }
+        if (!enabled || reload) {
+            const SCConfNode *filename = SCConfNodeLookupChild(output_config, "filename");
+            if (filename && (filename->is_seq || SCConfNodeHasChildren(filename) ||
+                                    !filename->val || !filename->val[0])) {
+                FatalErrorOnInit("%s: filename must be a nonempty scalar", output->val);
+                continue;
+            }
+        }
+        if (reload && SCRunModeLoggerIdValid(id) &&
+                HasDuplicateOutputId(outputs, output_config, id)) {
+            FatalErrorOnInit("%s: duplicate output id %s", output->val, id);
+            continue;
+        }
+        if (reload && !ValidateReloadableOutput(output_config, output->val, id))
+            continue;
+        if (!enabled && !reload) {
+            if (eve)
+                ValidateEveTypes(output_config, NULL);
             continue;
         }
 
@@ -850,13 +1097,24 @@ void RunModeInitializeOutputs(void)
             }
 
             // TODO if module == parent, find it's children
-            if (strcmp(output->val, "eve-log") == 0) {
-                RunModeInitializeEveOutput(output_config, output_ctx, logger_bits);
-
+            if (eve) {
                 /* add 'eve-log' to free list as it's the owner of the
                  * main output ctx from which the sub-modules share the
                  * LogFileCtx */
-                AddOutputToFreeList(module, output_ctx);
+                OutputFreeList *entry = AddOutputToFreeList(module, output_ctx);
+                if (reload && entry == NULL) {
+                    if (output_ctx->DeInit != NULL)
+                        output_ctx->DeInit(output_ctx);
+                    FatalErrorOnInit("unable to track reloadable eve-log %s", id);
+                    continue;
+                }
+                if (reload) {
+                    entry->reload_id = id;
+                    const SCConfNode *node = SCConfNodeLookupChild(output_config, "enabled");
+                    if (node && node->final)
+                        entry->enabled_override = node;
+                }
+                RunModeInitializeEveOutput(output_config, output_ctx, logger_bits);
             } else if (strcmp(output->val, "lua") == 0) {
                 SCLogDebug("handle lua");
                 if (output_ctx == NULL)
@@ -883,7 +1141,10 @@ void RunModeInitializeOutputs(void)
         TAILQ_FOREACH(output, &outputs->head, next) {
             output_config = SCConfNodeLookupChild(output, output->val);
 
-            if (strcmp(output->val, "tls-log") == 0) {
+            if (output_config != NULL && strcmp(output->val, "tls-log") == 0 &&
+                    SCConfNodeChildValueIsTrue(output_config, "enabled") &&
+                    OptionalOutputBool(output_config, "reload") &&
+                    !SCConfNodeChildValueIsTrue(output_config, "reload")) {
 
                 OutputModule *module = OutputGetModuleByConfName("tls-store");
                 if (module == NULL) {

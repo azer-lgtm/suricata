@@ -112,6 +112,12 @@
 
    Reopen log files to be run after external log rotation.
 
+.. describe:: reload-loggers <id>
+
+   Apply the startup YAML's current enabled setting to one opted-in EVE
+   output and wait for the result. See :doc:`/unix-socket` for eligibility
+   and configuration.
+
 .. describe:: memcap-set <config> <memcap>
 
    Update memcap value of a specified item.

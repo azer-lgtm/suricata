@@ -1169,6 +1169,8 @@ OutputInitResult OutputJsonInitCtx(SCConfNode *conf)
         goto error_exit;
     }
 
+    json_ctx->file_ctx->reloadable = SCConfNodeChildValueIsTrue(conf, "reload");
+
     if (sensor_name) {
         json_ctx->file_ctx->sensor_name = SCStrdup(sensor_name);
         if (json_ctx->file_ctx->sensor_name == NULL) {
@@ -1314,9 +1316,6 @@ OutputInitResult OutputJsonInitCtx(SCConfNode *conf)
 
 error_exit:
     if (json_ctx->file_ctx) {
-        if (json_ctx->file_ctx->prefix) {
-            SCFree(json_ctx->file_ctx->prefix);
-        }
         LogFileFreeCtx(json_ctx->file_ctx);
     }
     SCFree(json_ctx);
