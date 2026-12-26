@@ -105,16 +105,17 @@ void OutputRegisterPacketSubModule(LoggerId id, const char *parent_name, const c
 void OutputRegisterTxModule(LoggerId id, const char *name, const char *conf_name,
         OutputInitFunc InitFunc, AppProto alproto, TxLogger TxLogFunc, ThreadInitFunc ThreadInit,
         ThreadDeinitFunc ThreadDeinit);
-void OutputRegisterTxSubModule(LoggerId id, const char *parent_name, const char *name,
+OutputModule *OutputRegisterTxSubModule(LoggerId id, const char *parent_name, const char *name,
         const char *conf_name, OutputInitSubFunc InitFunc, AppProto alproto, TxLogger TxLogFunc,
         ThreadInitFunc ThreadInit, ThreadDeinitFunc ThreadDeinit);
 
 void OutputRegisterTxModuleWithCondition(LoggerId id, const char *name, const char *conf_name,
         OutputInitFunc InitFunc, AppProto alproto, TxLogger TxLogFunc,
         TxLoggerCondition TxLogCondition, ThreadInitFunc ThreadInit, ThreadDeinitFunc ThreadDeinit);
-void OutputRegisterTxSubModuleWithCondition(LoggerId id, const char *parent_name, const char *name,
-        const char *conf_name, OutputInitSubFunc InitFunc, AppProto alproto, TxLogger TxLogFunc,
-        TxLoggerCondition TxLogCondition, ThreadInitFunc ThreadInit, ThreadDeinitFunc ThreadDeinit);
+OutputModule *OutputRegisterTxSubModuleWithCondition(LoggerId id, const char *parent_name,
+        const char *name, const char *conf_name, OutputInitSubFunc InitFunc, AppProto alproto,
+        TxLogger TxLogFunc, TxLoggerCondition TxLogCondition, ThreadInitFunc ThreadInit,
+        ThreadDeinitFunc ThreadDeinit);
 
 void OutputRegisterTxModuleWithProgress(LoggerId id, const char *name, const char *conf_name,
         OutputInitFunc InitFunc, AppProto alproto, TxLogger TxLogFunc, int tc_log_progress,
@@ -132,7 +133,7 @@ void OutputRegisterFiledataModule(LoggerId id, const char *name, const char *con
         OutputInitFunc InitFunc, SCFiledataLogger FiledataLogFunc, ThreadInitFunc ThreadInit,
         ThreadDeinitFunc ThreadDeinit);
 
-void OutputRegisterFlowSubModule(LoggerId id, const char *parent_name, const char *name,
+OutputModule *OutputRegisterFlowSubModule(LoggerId id, const char *parent_name, const char *name,
         const char *conf_name, OutputInitSubFunc InitFunc, FlowLogger FlowLogFunc,
         ThreadInitFunc ThreadInit, ThreadDeinitFunc ThreadDeinit);
 
@@ -149,7 +150,9 @@ void OutputRegisterStatsSubModule(LoggerId id, const char *parent_name, const ch
         ThreadInitFunc ThreadInit, ThreadDeinitFunc ThreadDeinit);
 
 OutputModule *OutputGetModuleByConfName(const char *name);
-void OutputSetSupportsReload(const char *conf_name);
+const char *SCOutputScalar(const SCConfNode *node);
+bool SCOutputOptionIsTrue(const SCConfNode *conf, const char *key);
+bool SCOutputReloadDisabled(const SCConfNode *conf);
 void OutputDeregisterAll(void);
 
 int OutputDropLoggerEnable(void);

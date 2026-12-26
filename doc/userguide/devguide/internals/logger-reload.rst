@@ -56,7 +56,9 @@ Determine eligibility from the effective startup settings. EVE uses
 ``filetype`` first, then the legacy ``type`` if ``filetype`` is absent.
 Both ``file`` and ``regular`` select a regular file. With neither key set,
 EVE defaults to a regular file. The defaults for ``threaded`` and ``append``
-are ``no`` and ``yes`` respectively.
+are ``no`` and ``yes`` respectively. A reloadable instance must omit
+``sensor-id`` and leave ``ethernet`` disabled because these settings affect
+shared engine state.
 
 Existing behavior
 *****************
@@ -119,8 +121,10 @@ Implemented flow
    Keep the `transaction bookkeeping`_ intact so inactive periods do
    not cause replay or interfere with another instance of the same type.
 #. Register ``reload-loggers`` with ``UNIX_CMD_TAKE_ARGS`` in the Unix
-   socket manager. Add the ID to the `client command table`_. Apply the
-   same full ID check at startup, in suricatasc and on the server.
+   socket manager except in ``RUNMODE_UNIX_SOCKET``, where queued PCAP
+   jobs have separate output lifetimes. Add the ID to the
+   `client command table`_. Apply the same full ID check at startup,
+   in suricatasc and on the server.
    Reject extra arguments even when the client treats trailing words
    as part of the ID. Keep other command parsing unchanged.
    Keep the existing Unix socket dispatcher. If ``arguments`` is absent

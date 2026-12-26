@@ -666,6 +666,7 @@ static void SetupOutput(
     }
 }
 
+/** \brief Resolve the event configuration and its default-on enabled flag. */
 static bool EveTypeEnabled(const SCConfNode *type, SCConfNode **config)
 {
     *config = SCConfNodeLookupChild(type, type->val);
@@ -673,6 +674,7 @@ static bool EveTypeEnabled(const SCConfNode *type, SCConfNode **config)
     return enabled == NULL || SCConfValIsTrue(enabled);
 }
 
+/** \brief Build the EVE module name, including the legacy IKE alias. */
 static void EveModuleName(const char *type, char *name, size_t size)
 {
     snprintf(name, size, "eve-log.%s", strcmp(type, "ikev2") == 0 ? "ike" : type);
@@ -787,24 +789,34 @@ bool SCRunModeLoggerIdValid(const char *id)
     return true;
 }
 
-static bool ValidOutputBool(const SCConfNode *node)
+/** \brief Use the same ID representation at startup and during reload. */
+static const char *OutputInstanceId(const SCConfNode *conf)
 {
-    return node && !node->is_seq && !SCConfNodeHasChildren(node) && node->val &&
-           (SCConfValIsTrue(node->val) || SCConfValIsFalse(node->val));
+    return SCOutputScalar(SCConfNodeLookupChild(conf, "id"));
 }
 
+/** \brief Require a scalar with a recognized boolean value. */
+static bool ValidOutputBool(const SCConfNode *node)
+{
+    const char *value = SCOutputScalar(node);
+    return value && (SCConfValIsTrue(value) || SCConfValIsFalse(value));
+}
+
+/** \brief Accept a missing boolean option or a valid scalar. */
 static bool OptionalOutputBool(const SCConfNode *conf, const char *key)
 {
     const SCConfNode *node = SCConfNodeLookupChild(conf, key);
     return node == NULL || ValidOutputBool(node);
 }
 
+/** \brief Check that the sequence entry contains a single output mapping. */
 static bool IsSingleOutputMapping(const SCConfNode *parent, const SCConfNode *config)
 {
     return config && config == TAILQ_FIRST(&parent->head) && TAILQ_NEXT(config, next) == NULL &&
            !config->is_seq && config->val == NULL;
 }
 
+/** \brief Validate event structure. A non-NULL ID also requires reload support. */
 static bool ValidateEveTypes(const SCConfNode *conf, const char *id)
 {
     const SCConfNode *types = SCConfNodeLookupChild(conf, "types");
@@ -817,7 +829,7 @@ static bool ValidateEveTypes(const SCConfNode *conf, const char *id)
     const SCConfNode *type;
     if (types) {
         TAILQ_FOREACH (type, &types->head, next) {
-            if (type->val == NULL || type->val[0] == '\0') {
+            if (type->val_has_nul || type->val == NULL || type->val[0] == '\0') {
                 FatalErrorOnInit("eve-log: missing event type name");
                 return false;
             }
@@ -861,9 +873,13 @@ static bool ValidateEveTypes(const SCConfNode *conf, const char *id)
     return true;
 }
 
-static bool HasDuplicateOutputId(
-        const SCConfNode *outputs, const SCConfNode *conf, const char *id)
+/** \brief Check the complete startup list for another output using this ID. */
+bool SCRunModeOutputHasReloadConflict(const SCConfNode *outputs, const SCConfNode *conf)
 {
+    const char *id = OutputInstanceId(conf);
+    if (!SCRunModeLoggerIdValid(id))
+        return false;
+    const bool reload = SCOutputOptionIsTrue(conf, "reload");
     const SCConfNode *entry;
     TAILQ_FOREACH (entry, &outputs->head, next) {
         if (entry->val == NULL)
@@ -871,18 +887,19 @@ static bool HasDuplicateOutputId(
         const SCConfNode *other = SCConfNodeLookupChild(entry, entry->val);
         if (other == NULL || other == conf)
             continue;
-        const char *other_id = SCConfNodeLookupChildValue(other, "id");
-        if (other_id && strcmp(other_id, id) == 0)
+        const char *other_id = OutputInstanceId(other);
+        if (other_id && strcmp(other_id, id) == 0 &&
+                (reload || SCOutputOptionIsTrue(other, "reload")))
             return true;
     }
     return false;
 }
 
+/** \brief Check eligibility before any EVE modules are initialized. */
 static bool ValidateReloadableOutput(
         const SCConfNode *conf, const char *name, const char *id)
 {
-    const SCConfNode *id_node = SCConfNodeLookupChild(conf, "id");
-    if (!SCRunModeLoggerIdValid(id) || id_node->is_seq || SCConfNodeHasChildren(id_node)) {
+    if (!SCRunModeLoggerIdValid(id)) {
         FatalErrorOnInit("%s: reload requires an id matching [a-z][a-z0-9]{0,31}", name);
         return false;
     }
@@ -891,13 +908,9 @@ static bool ValidateReloadableOutput(
         return false;
     }
 
-    const SCConfNode *filetype = SCConfNodeLookupChild(conf, "filetype");
-    if (filetype == NULL)
-        filetype = SCConfNodeLookupChild(conf, "type");
-    if ((filetype &&
-                (filetype->val == NULL || filetype->is_seq || SCConfNodeHasChildren(filetype) ||
-                        (strcmp(filetype->val, "file") != 0 &&
-                                strcmp(filetype->val, "regular") != 0))) ||
+    const SCConfNode *filetype;
+    if (SCOutputJsonResolveFileType(conf, &filetype) != LOGFILE_TYPE_FILE ||
+            (filetype && !SCOutputScalar(filetype)) ||
             SCConfNodeChildValueIsTrue(conf, "threaded") ||
             (SCConfNodeLookupChild(conf, "append") != NULL &&
                     !SCConfNodeChildValueIsTrue(conf, "append"))) {
@@ -952,7 +965,7 @@ const char *SCRunModeReloadLogger(const char *id, const char *filename, const ch
         const SCConfNode *entry;
         TAILQ_FOREACH (entry, &outputs->head, next) {
             const SCConfNode *eve = SCConfNodeLookupChild(entry, "eve-log");
-            const char *entry_id = SCConfNodeLookupChildValue(eve, "id");
+            const char *entry_id = OutputInstanceId(eve);
             if (entry_id && strcmp(entry_id, id) == 0) {
                 if (match != NULL) {
                     error = "multiple EVE entries match this ID in YAML";
@@ -1015,10 +1028,10 @@ void RunModeInitializeOutputs(void)
             tls_store_present = 1;
         }
 
-        const bool enabled = SCConfNodeChildValueIsTrue(output_config, "enabled");
-        const bool reload = SCConfNodeChildValueIsTrue(output_config, "reload");
+        const bool enabled = SCOutputOptionIsTrue(output_config, "enabled");
+        const bool reload = SCOutputOptionIsTrue(output_config, "reload");
         const bool eve = strcmp(output->val, "eve-log") == 0;
-        const char *id = reload ? SCConfNodeLookupChildValue(output_config, "id") : NULL;
+        const char *id = OutputInstanceId(output_config);
         if (!OptionalOutputBool(output_config, "reload") ||
                 ((!enabled || reload) &&
                         (!IsSingleOutputMapping(output, output_config) ||
@@ -1029,16 +1042,15 @@ void RunModeInitializeOutputs(void)
                     output->val, id ? id : "unset");
             continue;
         }
-        if (!enabled || reload) {
-            const SCConfNode *filename = SCConfNodeLookupChild(output_config, "filename");
-            if (filename && (filename->is_seq || SCConfNodeHasChildren(filename) ||
-                                    !filename->val || !filename->val[0])) {
+        const SCConfNode *filename = SCConfNodeLookupChild(output_config, "filename");
+        if (!enabled || reload || (eve && filename && filename->val_has_nul)) {
+            const char *path = SCOutputScalar(filename);
+            if (filename && (!path || !path[0])) {
                 FatalErrorOnInit("%s: filename must be a nonempty scalar", output->val);
                 continue;
             }
         }
-        if (reload && SCRunModeLoggerIdValid(id) &&
-                HasDuplicateOutputId(outputs, output_config, id)) {
+        if (SCRunModeOutputHasReloadConflict(outputs, output_config)) {
             FatalErrorOnInit("%s: duplicate output id %s", output->val, id);
             continue;
         }
@@ -1142,9 +1154,9 @@ void RunModeInitializeOutputs(void)
             output_config = SCConfNodeLookupChild(output, output->val);
 
             if (output_config != NULL && strcmp(output->val, "tls-log") == 0 &&
-                    SCConfNodeChildValueIsTrue(output_config, "enabled") &&
-                    OptionalOutputBool(output_config, "reload") &&
-                    !SCConfNodeChildValueIsTrue(output_config, "reload")) {
+                    SCOutputOptionIsTrue(output_config, "enabled") &&
+                    SCOutputReloadDisabled(output_config) &&
+                    !SCRunModeOutputHasReloadConflict(outputs, output_config)) {
 
                 OutputModule *module = OutputGetModuleByConfName("tls-store");
                 if (module == NULL) {

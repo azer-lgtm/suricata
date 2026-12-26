@@ -246,6 +246,7 @@ int SCConfSet(const char *name, const char *val)
     if (node->val != NULL)
         SCFree(node->val);
     node->val = SCStrdup(val);
+    node->val_has_nul = false;
     if (unlikely(node->val == NULL)) {
         return 0;
     }
@@ -325,6 +326,7 @@ int SCConfSetFinal(const char *name, const char *val)
     if (node->val != NULL)
         SCFree(node->val);
     node->val = SCStrdup(val);
+    node->val_has_nul = false;
     if (unlikely(node->val == NULL)) {
         return 0;
     }
@@ -943,6 +945,7 @@ void SCConfNodePrune(SCConfNode *node)
     if (node->val != NULL) {
         SCFree(node->val);
         node->val = NULL;
+        node->val_has_nul = false;
     }
 }
 

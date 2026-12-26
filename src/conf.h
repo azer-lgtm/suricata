@@ -46,6 +46,9 @@ typedef struct SCConfNode_ {
     struct SCConfNode_ *parent;
     TAILQ_HEAD(, SCConfNode_) head;
     TAILQ_ENTRY(SCConfNode_) next;
+
+    /* The C string holds only the prefix of a scalar containing a NUL. */
+    bool val_has_nul;
 } SCConfNode;
 
 /**

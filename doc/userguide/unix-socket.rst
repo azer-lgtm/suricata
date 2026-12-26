@@ -135,9 +135,12 @@ Reload requires a regular, non-threaded file in append mode. The settings
 default to ``filetype: regular``, ``threaded: no`` and ``append: yes``.
 ``filetype`` accepts ``file`` and ``regular``. If omitted, the legacy
 ``type`` setting can select the file type. Every enabled event type in
-the output must support reload. Currently, ``alert`` is the supported
-event type. Omit the per-output ``sensor-id`` setting for reloadable
-outputs.
+the output must support reload. The supported types are ``alert``,
+``ftp``, ``http``, ``rdp``, ``ssh``, ``flow`` and ``stream``. Omit the
+per-output ``sensor-id`` setting and leave ``ethernet`` disabled.
+
+The command is unavailable when Suricata runs in Unix socket mode
+(``--unix-socket``) to process queued PCAP files.
 
 To start or stop writing, edit ``enabled`` in the startup YAML and run::
 

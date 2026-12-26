@@ -119,3 +119,57 @@ bool SCRegisterEveFileType(SCEveFileType *plugin)
     TAILQ_INSERT_TAIL(&output_types, plugin, entries);
     return true;
 }
+
+#ifdef UNITTESTS
+#include "output-json.h"
+#include "util-unittest.h"
+
+/** \brief Count calls to a test EVE plugin. */
+static void CountEveCallback(
+        ThreadVars *tv, const Packet *p, Flow *f, SCJsonBuilder *jb, void *user)
+{
+    (*(unsigned int *)user)++;
+}
+
+/** \brief Only active EVE instances should invoke plugin callbacks. */
+static int EveReloadCallbackTest(void)
+{
+    LogFileCtx *file = LogFileNewCtx();
+    FAIL_IF_NULL(file);
+    SCMutexInit(&file->fp_mutex, NULL);
+    file->reloadable = true;
+    OutputJsonThreadCtx thread = { .file_ctx = file, .buffer = MemBufferCreateNew(256) };
+    FAIL_IF_NULL(thread.buffer);
+    SCJsonBuilder *first = SCJbNewObject();
+    SCJsonBuilder *second = SCJbNewObject();
+    FAIL_IF_NULL(first);
+    FAIL_IF_NULL(second);
+
+    FILE *stream = tmpfile();
+    FAIL_IF_NULL(stream);
+    unsigned int calls = 0;
+    EveUserCallback counter = { .Callback = CountEveCallback, .user = &calls };
+    EveUserCallback *saved = eve_user_callbacks;
+    eve_user_callbacks = &counter;
+    OutputJsonBuilderBuffer(NULL, NULL, NULL, first, &thread);
+    const unsigned int dormant_calls = calls;
+    file->fp = stream;
+    file->enabled = true;
+    OutputJsonBuilderBuffer(NULL, NULL, NULL, second, &thread);
+    eve_user_callbacks = saved;
+
+    SCJbFree(first);
+    SCJbFree(second);
+    MemBufferFree(thread.buffer);
+    LogFileFreeCtx(file);
+    FAIL_IF_NOT(dormant_calls == 0);
+    FAIL_IF_NOT(calls == 1);
+    PASS;
+}
+
+/** \brief Register EVE callback tests. */
+void SCEveRegisterTests(void)
+{
+    UtRegisterTest("EveReloadCallbackTest", EveReloadCallbackTest);
+}
+#endif

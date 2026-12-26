@@ -445,6 +445,7 @@ pub struct SCConfNode_ {
     pub parent: *mut SCConfNode_,
     pub head: SCConfNode___bindgen_ty_1,
     pub next: SCConfNode___bindgen_ty_2,
+    pub val_has_nul: bool,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -459,7 +460,7 @@ pub struct SCConfNode___bindgen_ty_2 {
     pub tqe_prev: *mut *mut SCConfNode_,
 }
 #[doc = " Structure of a configuration parameter."]
-pub type SCConfNode = [u64; 8usize];
+pub type SCConfNode = [u64; 9usize];
 extern "C" {
     pub fn SCConfInit();
 }

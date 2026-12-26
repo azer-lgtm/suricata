@@ -440,7 +440,8 @@ static int JsonFlowLogger(ThreadVars *tv, void *thread_data, Flow *f)
 void JsonFlowLogRegister (void)
 {
     /* register as child of eve-log */
-    OutputRegisterFlowSubModule(LOGGER_JSON_FLOW, "eve-log", "JsonFlowLog", "eve-log.flow",
-            OutputJsonLogInitSub, JsonFlowLogger, JsonLogThreadInit, JsonLogThreadDeinit);
-    OutputSetSupportsReload("eve-log.flow");
+    OutputModule *module =
+            OutputRegisterFlowSubModule(LOGGER_JSON_FLOW, "eve-log", "JsonFlowLog", "eve-log.flow",
+                    OutputJsonLogInitSub, JsonFlowLogger, JsonLogThreadInit, JsonLogThreadDeinit);
+    module->supports_reload = true;
 }

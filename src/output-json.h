@@ -32,7 +32,13 @@
 
 #include "app-layer-htp-xff.h"
 
+#ifdef UNITTESTS
+void SCEveRegisterTests(void);
+#endif
+
 void OutputJsonRegister(void);
+
+enum LogFileType SCOutputJsonResolveFileType(const SCConfNode *conf, const SCConfNode **setting);
 
 #define JSON_ADDR_LEN 46
 #define JSON_PROTO_LEN 16

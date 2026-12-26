@@ -637,8 +637,8 @@ static TmEcode JsonHttpLogThreadDeinit(ThreadVars *t, void *data)
 void JsonHttpLogRegister (void)
 {
     /* register as child of eve-log */
-    OutputRegisterTxSubModule(LOGGER_JSON_TX, "eve-log", "JsonHttpLog", "eve-log.http",
-            OutputHttpLogInitSub, ALPROTO_HTTP1, JsonHttpLogger, JsonHttpLogThreadInit,
-            JsonHttpLogThreadDeinit);
-    OutputSetSupportsReload("eve-log.http");
+    OutputModule *module = OutputRegisterTxSubModule(LOGGER_JSON_TX, "eve-log", "JsonHttpLog",
+            "eve-log.http", OutputHttpLogInitSub, ALPROTO_HTTP1, JsonHttpLogger,
+            JsonHttpLogThreadInit, JsonHttpLogThreadDeinit);
+    module->supports_reload = true;
 }

@@ -302,10 +302,10 @@ error:
     FatalError("Fatal error encountered. Exiting...");
 }
 
-static void OutputRegisterTxSubModuleWrapper(LoggerId id, const char *parent_name, const char *name,
-        const char *conf_name, OutputInitSubFunc InitFunc, AppProto alproto, TxLogger TxLogFunc,
-        int tc_log_progress, int ts_log_progress, TxLoggerCondition TxLogCondition,
-        ThreadInitFunc ThreadInit, ThreadDeinitFunc ThreadDeinit)
+static OutputModule *OutputRegisterTxSubModuleWrapper(LoggerId id, const char *parent_name,
+        const char *name, const char *conf_name, OutputInitSubFunc InitFunc, AppProto alproto,
+        TxLogger TxLogFunc, int tc_log_progress, int ts_log_progress,
+        TxLoggerCondition TxLogCondition, ThreadInitFunc ThreadInit, ThreadDeinitFunc ThreadDeinit)
 {
     if (unlikely(TxLogFunc == NULL)) {
         goto error;
@@ -331,7 +331,7 @@ static void OutputRegisterTxSubModuleWrapper(LoggerId id, const char *parent_nam
     TAILQ_INSERT_TAIL(&output_modules, module, entries);
 
     SCLogDebug("Tx logger for alproto %d \"%s\" registered.", alproto, name);
-    return;
+    return module;
 error:
     FatalError("Fatal error encountered. Exiting...");
 }
@@ -352,12 +352,14 @@ void OutputRegisterTxModuleWithCondition(LoggerId id, const char *name, const ch
             TxLogCondition, ThreadInit, ThreadDeinit);
 }
 
-void OutputRegisterTxSubModuleWithCondition(LoggerId id, const char *parent_name, const char *name,
-        const char *conf_name, OutputInitSubFunc InitFunc, AppProto alproto, TxLogger TxLogFunc,
-        TxLoggerCondition TxLogCondition, ThreadInitFunc ThreadInit, ThreadDeinitFunc ThreadDeinit)
+/** \brief Register a transaction sub-module and return its descriptor. */
+OutputModule *OutputRegisterTxSubModuleWithCondition(LoggerId id, const char *parent_name,
+        const char *name, const char *conf_name, OutputInitSubFunc InitFunc, AppProto alproto,
+        TxLogger TxLogFunc, TxLoggerCondition TxLogCondition, ThreadInitFunc ThreadInit,
+        ThreadDeinitFunc ThreadDeinit)
 {
-    OutputRegisterTxSubModuleWrapper(id, parent_name, name, conf_name, InitFunc, alproto, TxLogFunc,
-            -1, -1, TxLogCondition, ThreadInit, ThreadDeinit);
+    return OutputRegisterTxSubModuleWrapper(id, parent_name, name, conf_name, InitFunc, alproto,
+            TxLogFunc, -1, -1, TxLogCondition, ThreadInit, ThreadDeinit);
 }
 
 /**
@@ -401,12 +403,13 @@ void OutputRegisterTxModule(LoggerId id, const char *name, const char *conf_name
             ThreadInit, ThreadDeinit);
 }
 
-void OutputRegisterTxSubModule(LoggerId id, const char *parent_name, const char *name,
+/** \brief Register a transaction sub-module and return its descriptor. */
+OutputModule *OutputRegisterTxSubModule(LoggerId id, const char *parent_name, const char *name,
         const char *conf_name, OutputInitSubFunc InitFunc, AppProto alproto, TxLogger TxLogFunc,
         ThreadInitFunc ThreadInit, ThreadDeinitFunc ThreadDeinit)
 {
-    OutputRegisterTxSubModuleWrapper(id, parent_name, name, conf_name, InitFunc, alproto, TxLogFunc,
-            -1, -1, NULL, ThreadInit, ThreadDeinit);
+    return OutputRegisterTxSubModuleWrapper(id, parent_name, name, conf_name, InitFunc, alproto,
+            TxLogFunc, -1, -1, NULL, ThreadInit, ThreadDeinit);
 }
 
 /**
@@ -488,9 +491,9 @@ error:
  * This function will register an output module so it can be
  * configured with the configuration file.
  *
- * \retval Returns 0 on success, -1 on failure.
+ * \return The newly registered module. Registration failure is fatal.
  */
-void OutputRegisterFlowSubModule(LoggerId id, const char *parent_name, const char *name,
+OutputModule *OutputRegisterFlowSubModule(LoggerId id, const char *parent_name, const char *name,
         const char *conf_name, OutputInitSubFunc InitFunc, FlowLogger FlowLogFunc,
         ThreadInitFunc ThreadInit, ThreadDeinitFunc ThreadDeinit)
 {
@@ -514,7 +517,7 @@ void OutputRegisterFlowSubModule(LoggerId id, const char *parent_name, const cha
     TAILQ_INSERT_TAIL(&output_modules, module, entries);
 
     SCLogDebug("Flow logger \"%s\" registered.", name);
-    return;
+    return module;
 error:
     FatalError("Fatal error encountered. Exiting...");
 }
@@ -648,15 +651,27 @@ OutputModule *OutputGetModuleByConfName(const char *conf_name)
     return NULL;
 }
 
-void OutputSetSupportsReload(const char *conf_name)
+/** \brief Return a complete scalar, never a truncated YAML value. */
+const char *SCOutputScalar(const SCConfNode *node)
 {
-    OutputModule *module;
-    /* A configuration name can register more than one module, as FTP does. */
-    TAILQ_FOREACH(module, &output_modules, entries) {
-        if (strcmp(module->conf_name, conf_name) == 0) {
-            module->supports_reload = true;
-        }
-    }
+    if (!node || node->val_has_nul || node->is_seq || SCConfNodeHasChildren(node))
+        return NULL;
+    return node->val;
+}
+
+/** \brief Read a boolean output option without accepting a truncated prefix. */
+bool SCOutputOptionIsTrue(const SCConfNode *conf, const char *key)
+{
+    const char *value = SCOutputScalar(SCConfNodeLookupChild(conf, key));
+    return value && SCConfValIsTrue(value);
+}
+
+/** \brief Accept an omitted reload option or an explicitly false scalar. */
+bool SCOutputReloadDisabled(const SCConfNode *conf)
+{
+    const SCConfNode *reload = SCConfNodeLookupChild(conf, "reload");
+    const char *value = SCOutputScalar(reload);
+    return reload == NULL || (value && SCConfValIsFalse(value));
 }
 
 static EveJsonSimpleAppLayerLogger *simple_json_applayer_loggers;
@@ -1111,10 +1126,10 @@ void OutputRegisterLoggers(void)
     JsonTlsLogRegister();
     LogTlsStoreRegister();
     /* ssh */
-    OutputRegisterTxSubModuleWithCondition(LOGGER_JSON_TX, "eve-log", "JsonSshLog", "eve-log.ssh",
-            OutputJsonLogInitSub, ALPROTO_SSH, JsonGenericDirFlowLogger, SSHTxLogCondition,
-            JsonLogThreadInit, JsonLogThreadDeinit);
-    OutputSetSupportsReload("eve-log.ssh");
+    OutputModule *ssh = OutputRegisterTxSubModuleWithCondition(LOGGER_JSON_TX, "eve-log",
+            "JsonSshLog", "eve-log.ssh", OutputJsonLogInitSub, ALPROTO_SSH,
+            JsonGenericDirFlowLogger, SSHTxLogCondition, JsonLogThreadInit, JsonLogThreadDeinit);
+    ssh->supports_reload = true;
     /* pcap log */
     PcapLogRegister();
     /* file log */
@@ -1156,13 +1171,14 @@ void OutputRegisterLoggers(void)
 
     SCLogDebug("TFTP JSON logger registered.");
     /* FTP and FTP-DATA JSON loggers. */
-    OutputRegisterTxSubModule(LOGGER_JSON_TX, "eve-log", "JsonFTPLog", "eve-log.ftp",
-            OutputJsonLogInitSub, ALPROTO_FTP, JsonGenericDirFlowLogger, JsonLogThreadInit,
-            JsonLogThreadDeinit);
-    OutputRegisterTxSubModule(LOGGER_JSON_TX, "eve-log", "JsonFTPLog", "eve-log.ftp",
-            OutputJsonLogInitSub, ALPROTO_FTPDATA, JsonGenericDirFlowLogger, JsonLogThreadInit,
-            JsonLogThreadDeinit);
-    OutputSetSupportsReload("eve-log.ftp");
+    OutputModule *ftp = OutputRegisterTxSubModule(LOGGER_JSON_TX, "eve-log", "JsonFTPLog",
+            "eve-log.ftp", OutputJsonLogInitSub, ALPROTO_FTP, JsonGenericDirFlowLogger,
+            JsonLogThreadInit, JsonLogThreadDeinit);
+    ftp->supports_reload = true;
+    OutputModule *ftp_data = OutputRegisterTxSubModule(LOGGER_JSON_TX, "eve-log", "JsonFTPLog",
+            "eve-log.ftp", OutputJsonLogInitSub, ALPROTO_FTPDATA, JsonGenericDirFlowLogger,
+            JsonLogThreadInit, JsonLogThreadDeinit);
+    ftp_data->supports_reload = true;
     SCLogDebug("FTP JSON logger registered.");
 
     /* SMB JSON logger. */
@@ -1225,10 +1241,10 @@ void OutputRegisterLoggers(void)
             OutputJsonLogInitSub, ALPROTO_TEMPLATE, JsonGenericDirPacketLogger, JsonLogThreadInit,
             JsonLogThreadDeinit);
     /* RDP JSON logger. */
-    OutputRegisterTxSubModule(LOGGER_JSON_TX, "eve-log", "JsonRdpLog", "eve-log.rdp",
-            OutputJsonLogInitSub, ALPROTO_RDP, JsonGenericDirPacketLogger, JsonLogThreadInit,
-            JsonLogThreadDeinit);
-    OutputSetSupportsReload("eve-log.rdp");
+    OutputModule *rdp = OutputRegisterTxSubModule(LOGGER_JSON_TX, "eve-log", "JsonRdpLog",
+            "eve-log.rdp", OutputJsonLogInitSub, ALPROTO_RDP, JsonGenericDirPacketLogger,
+            JsonLogThreadInit, JsonLogThreadDeinit);
+    rdp->supports_reload = true;
     SCLogDebug("rdp json logger registered.");
     /* DCERPC JSON logger. */
     JsonDCERPCLogRegister();
