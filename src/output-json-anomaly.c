@@ -438,6 +438,8 @@ static OutputInitResult JsonAnomalyLogInitCtxSub(SCConfNode *conf, OutputCtx *pa
     OutputInitResult result = JsonAnomalyLogInitCtxHelper(conf, parent_ctx);
     if (result.ok) {
         result.ctx->DeInit = JsonAnomalyLogDeInitCtxSub;
+    } else {
+        OutputAnomalyLoggerDisable();
     }
 
     return result;
@@ -446,6 +448,7 @@ static OutputInitResult JsonAnomalyLogInitCtxSub(SCConfNode *conf, OutputCtx *pa
 void JsonAnomalyLogRegister (void)
 {
     OutputPacketLoggerFunctions output_logger_functions = {
+        .supports_reload = true,
         .LogFunc = JsonAnomalyLogger,
         .ConditionFunc = JsonAnomalyLogCondition,
         .ThreadInitFunc = JsonAnomalyLogThreadInit,
@@ -456,7 +459,8 @@ void JsonAnomalyLogRegister (void)
     OutputRegisterPacketSubModule(LOGGER_JSON_ANOMALY, "eve-log", MODULE_NAME, "eve-log.anomaly",
             JsonAnomalyLogInitCtxSub, &output_logger_functions);
 
-    OutputRegisterTxSubModule(LOGGER_JSON_ANOMALY, "eve-log", MODULE_NAME, "eve-log.anomaly",
-            JsonAnomalyLogInitCtxHelper, ALPROTO_UNKNOWN, JsonAnomalyTxLogger,
+    OutputModule *tx_module = OutputRegisterTxSubModule(LOGGER_JSON_ANOMALY, "eve-log", MODULE_NAME,
+            "eve-log.anomaly", JsonAnomalyLogInitCtxHelper, ALPROTO_UNKNOWN, JsonAnomalyTxLogger,
             JsonAnomalyLogThreadInit, JsonAnomalyLogThreadDeinit);
+    tx_module->supports_reload = true;
 }

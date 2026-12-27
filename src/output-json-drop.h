@@ -26,5 +26,8 @@
 #define SURICATA_OUTPUT_JSON_DROP_H
 
 void JsonDropLogRegister(void);
+#ifdef UNITTESTS
+void JsonDropLogRegisterTests(void);
+#endif
 
 #endif /* SURICATA_OUTPUT_JSON_DROP_H */

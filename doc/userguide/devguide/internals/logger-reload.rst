@@ -48,7 +48,7 @@ Restart Suricata to apply the new filename or other configuration edits.
 Startup command-line overrides retain precedence. If ``--set`` fixed
 ``enabled`` for this instance, editing YAML cannot change its state.
 
-Only a regular, non-threaded EVE file in append mode qualifies. An EVE
+Only a regular, non-threaded EVE file qualifies. An EVE
 instance owns its event types as a group. No individual event type, fast
 log, socket, Redis output or plugin destination can be reloaded.
 
@@ -59,6 +59,10 @@ EVE defaults to a regular file. The defaults for ``threaded`` and ``append``
 are ``no`` and ``yes`` respectively. A reloadable instance must omit
 ``sensor-id`` and leave ``ethernet`` disabled because these settings affect
 shared engine state.
+
+With ``append: no``, an enabled output truncates its file at startup.
+Runtime opens always append. See :doc:`logger-reload-extensions` for file
+lifetime and exclusive event ownership.
 
 Existing behavior
 *****************
@@ -82,7 +86,7 @@ Implemented flow
                 -> reloadable EVE -> fixed event types and shared context
                                       | enabled      | disabled
                                       v              v
-                                    append         dormant
+                                    open           dormant
 
    reload-loggers ID -> find startup instance -> read isolated YAML
                      -> match exactly one ID -> read enabled
@@ -100,19 +104,17 @@ Implemented flow
 #. Before initializing a reloadable EVE instance, check its ID against the
    complete outputs list so every duplicate is skipped in permissive mode.
    Resolve every event module it would register. Each must explicitly declare
-   reload support. The supported event types are ``alert``, ``ftp``,
-   ``http``, ``rdp``, ``ssh``, ``flow`` and ``stream``. No other event type
-   gains support by default.
+   reload support. See :ref:`eve-logger-reload` for the supported event
+   types. No other event type gains support by default.
    Reject the entire entry under the startup policy if any module lacks
    support. Include the ID and offending type in the diagnostic. Apply
-   this check for both initial states. Reject parent and event options
-   that alter shared state, including unsafe sensor-id overrides, with
-   one exception. Allow alert initialization to enable rule metadata
+   this check for both initial states. Reject unsafe sensor-id overrides.
+   Allow alert initialization to enable rule metadata
    parsing at startup so rules retain metadata for later activation.
    Keep parsing enabled when the instance goes dormant.
-   The initial exclusions include ``drop`` and ``anomaly`` (exclusive slots)
-   and ``files`` (global tracking). Verify the example alert configuration
-   before marking it supported.
+   Reserve the anomaly and drop slots during initialization even for
+   dormant instances. Duplicate owners are fatal under both policies.
+   Keep ``files`` excluded because it changes global file tracking.
 #. Bind a unique, case-sensitive ID to a stable EVE context at startup.
    Register its event handlers before workers start. A dormant instance
    must skip `EVE callbacks`_
@@ -213,7 +215,7 @@ as a reference for deterministic rotation tests.
 * Compare stock configuration, ordinary outputs and global reopen with an
   unchanged build. Test strict and permissive startup with disabled legacy
   entries, missing or duplicate IDs, unsupported destinations, threading,
-  append disabled and mixed event types. Check that rejected entries
+  invalid append settings and mixed event types. Check that rejected entries
   leave no partial registrations or conflicts with ordinary outputs.
 * Test omitted file settings, both regular file aliases and legacy
   ``type: file``. Reject ``type: unix_stream`` when ``filetype`` is absent.

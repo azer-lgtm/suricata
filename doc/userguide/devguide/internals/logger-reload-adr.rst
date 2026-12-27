@@ -73,8 +73,8 @@ Decision on dormant EVE initialization
 
 Require explicit reload support from every EVE event module that the
 instance would register. Reject the entire reloadable instance before
-initialization if any module lacks support. This avoids reserving an
-exclusive logger or enabling global file tracking while dormant. The
+initialization if any module lacks support. This prevents a rejected
+instance from claiming a slot or enabling global file tracking. The
 trade-off is a narrower set of eligible configurations. Extending it
 requires verifying the module and its options. Ordinary outputs keep
 their existing initialization path.
@@ -105,8 +105,9 @@ Implementation consequences
   the shared file under its lock avoids rebuilding worker lists while
   packets are being processed. Dormant alert instances retain their
   initialized worker contexts and rule metadata bookkeeping. The reload
-  capability is declared by each supported EVE event module: alert, FTP,
-  HTTP, RDP, SSH, flow and stream.
+  capability is declared by each supported EVE event module. See
+  :ref:`eve-logger-reload` for the supported event types and
+  :doc:`logger-reload-extensions-adr` for exclusive ownership and file mode.
 * Keep global file rotation separate. Its asynchronous acknowledgment
   cannot communicate failure of one file operation to the socket client.
 * Use a temporary configuration tree. Loading into the global root risks

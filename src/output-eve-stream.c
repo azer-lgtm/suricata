@@ -116,8 +116,6 @@ static void EveStreamOutputCtxFree(EveStreamOutputCtx *ctx)
 
 static void EveStreamLogDeInitCtxSub(OutputCtx *output_ctx)
 {
-    OutputDropLoggerDisable();
-
     EveStreamOutputCtx *ctx = output_ctx->data;
     SCFree(ctx);
     SCLogDebug("cleaning up sub output_ctx %p", output_ctx);

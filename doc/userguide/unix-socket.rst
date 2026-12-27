@@ -112,6 +112,8 @@ You need to quote commands with more than one argument:
   root@debian64:~#
 
 
+.. _eve-logger-reload:
+
 Reloading an EVE output
 -----------------------
 
@@ -131,13 +133,37 @@ and digits after it.
          types:
            - alert
 
-Reload requires a regular, non-threaded file in append mode. The settings
+Reload requires a regular, non-threaded file. The settings
 default to ``filetype: regular``, ``threaded: no`` and ``append: yes``.
 ``filetype`` accepts ``file`` and ``regular``. If omitted, the legacy
 ``type`` setting can select the file type. Every enabled event type in
 the output must support reload. The supported types are ``alert``,
-``ftp``, ``http``, ``rdp``, ``ssh``, ``flow`` and ``stream``. Omit the
-per-output ``sensor-id`` setting and leave ``ethernet`` disabled.
+``anomaly``, ``drop``, ``ftp``, ``http``, ``rdp``, ``ssh``, ``flow`` and
+``stream``. Omit the per-output ``sensor-id`` setting and leave
+``ethernet`` disabled.
+
+With ``append: no``, Suricata truncates the file only if the output is
+enabled at startup. An output that starts disabled leaves an existing
+file untouched. Every later activation, retry and rotation opens the file
+for append. Give each output its own destination. Sharing a destination
+has undefined behavior and can cause data loss.
+
+Only one output can log ``anomaly`` events and only one can log ``drop``
+events. A reloadable output reserves its event types even while disabled.
+A second owner stops startup even in permissive mode. The default EVE
+output already logs anomalies. Disable its anomaly entry before enabling
+that event type on another output.
+
+Transaction anomalies require a logger for the corresponding protocol.
+For example, to record DNS transaction anomalies, include ``dns`` in a
+separate EVE output without reload. Packet and stream anomalies still
+appear without a DNS logger.
+
+Suricata continues tracking events while logging is disabled. Enabling
+the output does not replay anomalies. With ``drop.flows: start``, a first
+flow drop while disabled still counts for that direction. A later packet
+in that direction can still generate a signature-triggered drop record.
+Toggling logging does not change packet verdicts.
 
 The command is unavailable when Suricata runs in Unix socket mode
 (``--unix-socket``) to process queued PCAP files.
