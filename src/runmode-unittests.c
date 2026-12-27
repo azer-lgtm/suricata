@@ -116,7 +116,9 @@
 #include "decode-pppoe.h"
 #include "source-pcap-file-helper.h"
 
+#include "output-json-drop.h"
 #include "output-json-stats.h"
+#include "output-json.h"
 
 #ifdef OS_WIN32
 #include "win32-syscall.h"
@@ -223,7 +225,9 @@ static void RegisterUnittests(void)
     SCProtoNameRegisterTests();
     FileRegisterTests();
     UtilCIDRTests();
+    JsonDropLogRegisterTests();
     OutputJsonStatsRegisterTests();
+    SCEveRegisterTests();
     CoredumpConfigRegisterTests();
 }
 #endif

@@ -92,6 +92,11 @@ void RunModeRegisterNewRunMode(SCRunMode, const char *, const char *, int (*RunM
         int (*RunModeIsIPSEnabled)(void));
 void RunModeInitializeThreadSettings(void);
 void RunModeInitializeOutputs(void);
+bool SCRunModeLoggerIdValid(const char *id);
+struct SCConfNode_;
+bool SCRunModeOutputHasReloadConflict(
+        const struct SCConfNode_ *outputs, const struct SCConfNode_ *conf);
+const char *SCRunModeReloadLogger(const char *id, const char *filename, const char **includes);
 void RunModeShutDown(void);
 
 /* bool indicating if filedata logger is enabled */

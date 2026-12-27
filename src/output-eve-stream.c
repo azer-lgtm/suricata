@@ -116,8 +116,6 @@ static void EveStreamOutputCtxFree(EveStreamOutputCtx *ctx)
 
 static void EveStreamLogDeInitCtxSub(OutputCtx *output_ctx)
 {
-    OutputDropLoggerDisable();
-
     EveStreamOutputCtx *ctx = output_ctx->data;
     SCFree(ctx);
     SCLogDebug("cleaning up sub output_ctx %p", output_ctx);
@@ -451,6 +449,7 @@ static bool EveStreamLogCondition(ThreadVars *tv, void *data, const Packet *p)
 void EveStreamLogRegister(void)
 {
     OutputPacketLoggerFunctions output_logger_functions = {
+        .supports_reload = true,
         .LogFunc = EveStreamLogger,
         .ConditionFunc = EveStreamLogCondition,
         .ThreadInitFunc = EveStreamLogThreadInit,

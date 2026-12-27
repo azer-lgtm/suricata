@@ -212,6 +212,7 @@ static int ConfYamlParse(
         }
         else if (event.type == YAML_SCALAR_EVENT) {
             char *value = (char *)event.data.scalar.value;
+            const bool has_nul = memchr(value, '\0', event.data.scalar.length) != NULL;
             char *tag = (char *)event.data.scalar.tag;
             SCLogDebug("event.type=YAML_SCALAR_EVENT; state=%d; value=%s; "
                 "tag=%s; inseq=%d", state, value, tag, inseq);
@@ -282,6 +283,7 @@ static int ConfYamlParse(
                     }
                     if (value != NULL) {
                         seq_node->val = SCStrdup(value);
+                        seq_node->val_has_nul = has_nul;
                         if (unlikely(seq_node->val == NULL)) {
                             SCFree(seq_node->name);
                             goto fail;
@@ -316,6 +318,7 @@ static int ConfYamlParse(
                     if (parent->is_seq) {
                         if (parent->val == NULL) {
                             parent->val = SCStrdup(value);
+                            parent->val_has_nul = has_nul;
                             if (parent->val && strchr(parent->val, '_'))
                                 Mangle(parent->val);
                         }
@@ -375,6 +378,7 @@ static int ConfYamlParse(
                         if (node->val != NULL)
                             SCFree(node->val);
                         node->val = SCStrdup(value);
+                        node->val_has_nul = has_nul;
                     }
                     state = CONF_KEY;
                 }
@@ -475,23 +479,21 @@ static int ConfYamlParse(
 }
 
 /**
- * \brief Load configuration from a YAML file.
+ * \brief Load configuration from a YAML file into the supplied tree.
  *
- * This function will load a configuration file.  On failure -1 will
- * be returned and it is suggested that the program then exit.  Any
- * errors while loading the configuration file will have already been
- * logged.
+ * Errors while loading the configuration are logged. On failure the
+ * supplied tree may be partially populated. The caller retains ownership.
  *
  * \param filename Filename of configuration file to load.
+ * \param root Configuration node into which to load the file.
  *
  * \retval 0 on success, -1 on failure.
  */
-int SCConfYamlLoadFile(const char *filename)
+int SCConfYamlLoadFileInto(const char *filename, SCConfNode *root)
 {
     FILE *infile;
     yaml_parser_t parser;
     int ret;
-    SCConfNode *root = SCConfGetRootNode();
 
     if (yaml_parser_initialize(&parser) != 1) {
         SCLogError("failed to initialize yaml parser.");
@@ -527,6 +529,16 @@ int SCConfYamlLoadFile(const char *filename)
     fclose(infile);
 
     return ret;
+}
+
+/**
+ * \brief Load a YAML file into the global configuration tree.
+ * \param filename Path to the configuration file.
+ * \return 0 on success or -1 on failure. Errors are logged.
+ */
+int SCConfYamlLoadFile(const char *filename)
+{
+    return SCConfYamlLoadFileInto(filename, SCConfGetRootNode());
 }
 
 /**
@@ -990,6 +1002,38 @@ ConfYamlOverrideFinalTest(void)
     PASS;
 }
 
+/** \brief Track embedded NULs independently of the scalar's configuration path. */
+static int ConfYamlEmbeddedNul(void)
+{
+    SCConfCreateContextBackup();
+    SCConfInit();
+    const char config[] = "%YAML 1.1\n---\n"
+                          "plain: \"abc\\0def\"\n"
+                          "group.key: \"abc\\0def\"\n"
+                          "items: [\"abc\\0def\", abc]\n";
+    FAIL_IF(SCConfYamlLoadString(config, strlen(config)) != 0);
+    SCConfNode *plain = SCConfGetNode("plain");
+    SCConfNode *nested = SCConfGetNode("group.key");
+    SCConfNode *first = SCConfGetNode("items.0");
+    SCConfNode *second = SCConfGetNode("items.1");
+    FAIL_IF_NULL(plain);
+    FAIL_IF_NULL(nested);
+    FAIL_IF_NULL(first);
+    FAIL_IF_NULL(second);
+    FAIL_IF_NOT(plain->val_has_nul && nested->val_has_nul && first->val_has_nul);
+    FAIL_IF(second->val_has_nul);
+    FAIL_IF(strcmp(plain->val, "abc") != 0);
+    FAIL_IF_NOT(SCConfSet("plain", "replacement"));
+    FAIL_IF(plain->val_has_nul);
+    FAIL_IF_NOT(SCConfSetFinal("group.key", "replacement"));
+    FAIL_IF(nested->val_has_nul);
+    SCConfNodePrune(first);
+    FAIL_IF(first->val_has_nul);
+    SCConfDeInit();
+    SCConfRestoreContextBackup();
+    PASS;
+}
+
 static int ConfYamlNull(void)
 {
     SCConfCreateContextBackup();
@@ -1068,6 +1112,7 @@ static int ConfYamlNull(void)
 void SCConfYamlRegisterTests(void)
 {
 #ifdef UNITTESTS
+    UtRegisterTest("ConfYamlEmbeddedNul", ConfYamlEmbeddedNul);
     UtRegisterTest("ConfYamlSequenceTest", ConfYamlSequenceTest);
     UtRegisterTest("ConfYamlLoggingOutputTest", ConfYamlLoggingOutputTest);
     UtRegisterTest("ConfYamlNonYamlFileTest", ConfYamlNonYamlFileTest);
