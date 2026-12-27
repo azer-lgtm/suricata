@@ -911,11 +911,8 @@ static bool ValidateReloadableOutput(
     const SCConfNode *filetype;
     if (SCOutputJsonResolveFileType(conf, &filetype) != LOGFILE_TYPE_FILE ||
             (filetype && !SCOutputScalar(filetype)) ||
-            SCConfNodeChildValueIsTrue(conf, "threaded") ||
-            (SCConfNodeLookupChild(conf, "append") != NULL &&
-                    !SCConfNodeChildValueIsTrue(conf, "append"))) {
-        FatalErrorOnInit(
-                "eve-log %s: reload requires a non-threaded regular file in append mode", id);
+            SCConfNodeChildValueIsTrue(conf, "threaded")) {
+        FatalErrorOnInit("eve-log %s: reload requires a non-threaded regular file", id);
         return false;
     }
     if (!OptionalOutputBool(conf, "ethernet") || SCConfNodeChildValueIsTrue(conf, "ethernet")) {

@@ -260,12 +260,6 @@ static void JsonDropLogDeInitCtxSub(OutputCtx *output_ctx)
 static OutputInitResult JsonDropLogInitCtxSub(SCConfNode *conf, OutputCtx *parent_ctx)
 {
     OutputInitResult result = { NULL, false };
-    if (OutputDropLoggerEnable() != 0) {
-        SCLogError("only one 'drop' logger "
-                   "can be enabled");
-        return result;
-    }
-
     OutputJsonCtx *ajt = parent_ctx->data;
 
     JsonDropOutputCtx *drop_ctx = SCCalloc(1, sizeof(*drop_ctx));
@@ -274,6 +268,14 @@ static OutputInitResult JsonDropLogInitCtxSub(SCConfNode *conf, OutputCtx *paren
 
     OutputCtx *output_ctx = SCCalloc(1, sizeof(OutputCtx));
     if (unlikely(output_ctx == NULL)) {
+        JsonDropOutputCtxFree(drop_ctx);
+        return result;
+    }
+
+    if (OutputDropLoggerEnable() != 0) {
+        SCLogError("only one 'drop' logger "
+                   "can be enabled");
+        SCFree(output_ctx);
         JsonDropOutputCtxFree(drop_ctx);
         return result;
     }
@@ -392,9 +394,38 @@ static bool JsonDropLogCondition(ThreadVars *tv, void *data, const Packet *p)
     return true;
 }
 
+#ifdef UNITTESTS
+static int JsonDropSignatureAfterFlowStartTest(void)
+{
+    Flow flow = { .flags = FLOW_ACTION_DROP | FLOW_TOSERVER_DROP_LOGGED };
+    Packet packet = { .flow = &flow, .flowflags = FLOW_PKT_TOSERVER, .action = ACTION_DROP };
+    const int saved_start = g_droplog_flows_start;
+    const bool was_ids = EngineModeIsIDS();
+    if (was_ids)
+        EngineModeSetIPS();
+    g_droplog_flows_start = 1;
+    const bool repeated = JsonDropLogCondition(NULL, NULL, &packet);
+    packet.alerts.drop.action = ACTION_DROP;
+    const bool signature = JsonDropLogCondition(NULL, NULL, &packet);
+    g_droplog_flows_start = saved_start;
+    if (was_ids)
+        EngineModeSetIDS();
+
+    FAIL_IF(repeated);
+    FAIL_IF_NOT(signature);
+    PASS;
+}
+
+void JsonDropLogRegisterTests(void)
+{
+    UtRegisterTest("JsonDropSignatureAfterFlowStartTest", JsonDropSignatureAfterFlowStartTest);
+}
+#endif
+
 void JsonDropLogRegister (void)
 {
     OutputPacketLoggerFunctions output_logger_functions = {
+        .supports_reload = true,
         .LogFunc = JsonDropLogger,
         .ConditionFunc = JsonDropLogCondition,
         .ThreadInitFunc = JsonDropLogThreadInit,

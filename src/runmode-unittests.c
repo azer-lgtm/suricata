@@ -117,6 +117,7 @@
 #include "decode-vxlan.h"
 #include "decode-pppoe.h"
 
+#include "output-json-drop.h"
 #include "output-json-stats.h"
 #include "output-json.h"
 
@@ -221,6 +222,7 @@ static void RegisterUnittests(void)
 #endif
     SCProtoNameRegisterTests();
     UtilCIDRTests();
+    JsonDropLogRegisterTests();
     OutputJsonStatsRegisterTests();
     SCEveRegisterTests();
     CoredumpConfigRegisterTests();

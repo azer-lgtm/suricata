@@ -35,6 +35,13 @@
 #include "util-time.h"
 #include "log-flush.h"
 
+#include <sys/stat.h>
+#ifdef OS_WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
 #if defined(HAVE_SYS_UN_H) && defined(HAVE_SYS_SOCKET_H) && defined(HAVE_SYS_TYPES_H)
 #define BUILD_WITH_UNIXSOCKET
 #include <sys/types.h>
@@ -426,7 +433,19 @@ error_exit:
 static FILE *OpenReloadableFile(const char *filename)
 {
 #ifdef OS_WIN32
-    return fopen(filename, "a");
+    FILE *fp = fopen(filename, "a");
+    if (fp == NULL)
+        return NULL;
+    struct _stat st;
+    if (_fstat(_fileno(fp), &st) == 0) {
+        if ((st.st_mode & _S_IFMT) == _S_IFREG)
+            return fp;
+        errno = EINVAL;
+    }
+    const int error = errno;
+    fclose(fp);
+    errno = error;
+    return NULL;
 #else
     int fd = open(filename, O_WRONLY | O_APPEND | O_CREAT | O_NONBLOCK | O_NOCTTY, 0666);
     if (fd < 0)
@@ -512,6 +531,21 @@ static FILE *SCLogOpenFileFp(LogFileCtx *log_ctx, const char *path, const char *
         }
         SCLogConfig("Setting output to %s buffered [limit %d bytes]", filename,
                 log_ctx->buffer_size);
+    }
+
+    /* Runtime opens always append. At startup, wait until stream setup has
+     * succeeded before truncating the verified regular file. */
+    if (log_ctx->reloadable && !SCConfValIsTrue(append_setting)) {
+#ifdef OS_WIN32
+        const int result = _chsize(_fileno(ret), 0);
+#else
+        const int result = ftruncate(fileno(ret), 0);
+#endif
+        if (result != 0) {
+            SCLogError("Error truncating file: \"%s\": %s", filename, strerror(errno));
+            fclose(ret);
+            ret = NULL;
+        }
     }
 
 error_exit:
@@ -1299,10 +1333,43 @@ static int LogFileReloadCloseFailureTest(void)
 }
 #endif
 
+#if defined(UNITTESTS) && !defined(OS_WIN32)
+/** \brief Startup can truncate a reloadable file. Runtime opens preserve it. */
+static int LogFileReloadStartupAppendModeTest(void)
+{
+    char filename[] = "/tmp/suricata-log-reload-XXXXXX";
+    const int fd = mkstemp(filename);
+    FAIL_IF(fd < 0);
+    FILE *fp = fdopen(fd, "w");
+    FAIL_IF_NULL(fp);
+    FAIL_IF(fputs("existing", fp) < 0);
+    FAIL_IF(fclose(fp) != 0);
+
+    LogFileCtx ctx = { .reloadable = true };
+    const struct {
+        const char *append;
+        off_t expected_size;
+    } opens[] = { { "no", 0 }, { "yes", 3 } };
+    for (size_t i = 0; i < ARRAY_SIZE(opens); i++) {
+        fp = SCLogOpenFileFp(&ctx, filename, opens[i].append);
+        FAIL_IF_NULL(fp);
+        struct stat st;
+        FAIL_IF(fstat(fileno(fp), &st) != 0 || st.st_size != opens[i].expected_size);
+        FAIL_IF(fputs("new", fp) < 0);
+        FAIL_IF(fclose(fp) != 0);
+    }
+    unlink(filename);
+    PASS;
+}
+#endif
+
 void LogFileRegisterTests(void)
 {
 #if defined(UNITTESTS) && defined(__GLIBC__)
     UtRegisterTest("LogFileReloadFlushFailureTest", LogFileReloadFlushFailureTest);
     UtRegisterTest("LogFileReloadCloseFailureTest", LogFileReloadCloseFailureTest);
+#endif
+#if defined(UNITTESTS) && !defined(OS_WIN32)
+    UtRegisterTest("LogFileReloadStartupAppendModeTest", LogFileReloadStartupAppendModeTest);
 #endif
 }
